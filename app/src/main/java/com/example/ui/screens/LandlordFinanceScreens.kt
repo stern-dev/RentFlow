@@ -102,6 +102,7 @@ import com.example.ui.components.AutoBillingSweepDialog
 import com.example.ui.components.CriticalActionConfirmationDialog
 import com.example.ui.components.DocumentScannerModal
 import com.example.ui.components.DocumentVaultDialog
+import com.example.ui.components.DocumentVaultTab
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.IssueDraftInvoiceDialog
@@ -159,6 +160,7 @@ fun LandlordFinanceScreen(
     val propertiesState by viewModel.properties.collectAsStateWithLifecycle()
     val unitsState by viewModel.units.collectAsStateWithLifecycle()
     val scannedDocsState by viewModel.scannedDocuments.collectAsStateWithLifecycle()
+    val paymentReceiptsState by viewModel.paymentReceipts.collectAsStateWithLifecycle()
     val scanOcrState by viewModel.scanOcrState.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
 
@@ -168,6 +170,9 @@ fun LandlordFinanceScreen(
     val selectedSavedMethod = effectiveSavedMethod?.value
 
     val leases = (leasesState as? UiState.Success)?.data ?: emptyList()
+    val invoices = (invoicesState as? UiState.Success)?.data ?: emptyList()
+    val payments = (paymentsState as? UiState.Success)?.data ?: emptyList()
+    val paymentReceipts = (paymentReceiptsState as? UiState.Success)?.data ?: emptyList()
     val schedules = (schedulesState as? UiState.Success)?.data ?: emptyList()
     val properties = (propertiesState as? UiState.Success)?.data ?: emptyList()
     val units = (unitsState as? UiState.Success)?.data ?: emptyList()
@@ -472,7 +477,12 @@ fun LandlordFinanceScreen(
                 viewModel.updateScannedDocumentMetadata(doc, doc.title, doc.notes, visible)
             },
             onDeleteDocument = { doc -> viewModel.deleteScannedDocument(doc.id) },
-            onDismiss = { showFinanceVault = false }
+            onDismiss = { showFinanceVault = false },
+            leases = leases,
+            paymentReceipts = paymentReceipts,
+            payments = payments,
+            invoices = invoices,
+            initialTab = DocumentVaultTab.RECEIPTS
         )
     }
 

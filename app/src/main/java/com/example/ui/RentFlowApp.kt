@@ -90,6 +90,7 @@ import com.example.data.notifications.NotificationHelper
 import com.example.data.notifications.PushDeepLink
 import com.example.data.notifications.RentReminderScheduler
 import com.example.data.notifications.RentReminderWorker
+import com.example.data.repository.DocumentAnnotationRepository
 import com.example.data.repository.DocumentScannerRepository
 import com.example.data.repository.FinanceRepository
 import com.example.data.repository.HandoverRepository
@@ -322,6 +323,7 @@ private fun AuthenticatedRentFlowShell(
     val mpesaPrefsRepo = remember(context) { MpesaCapturePreferencesRepository(context) }
     val documentRepo = remember(context) { DocumentScannerRepository(context) }
     val paymentReceiptRepo = remember(context) { PaymentReceiptRepository(context) }
+    val annotationRepo = remember(context) { DocumentAnnotationRepository(context) }
 
     val authViewModel: AuthViewModel = viewModel(
         key = "auth_$uid",
@@ -394,6 +396,7 @@ private fun AuthenticatedRentFlowShell(
                         mpesaPrefsRepo = mpesaPrefsRepo,
                         documentRepo = documentRepo,
                         paymentReceiptRepo = paymentReceiptRepo,
+                        annotationRepo = annotationRepo,
                         currentTheme = currentTheme,
                         onThemeChange = onThemeChange,
                         pendingPushDeepLink = pendingPushDeepLink,
@@ -438,6 +441,7 @@ private fun RoleRoutedWorkspace(
     mpesaPrefsRepo: MpesaCapturePreferencesRepository,
     documentRepo: DocumentScannerRepository,
     paymentReceiptRepo: PaymentReceiptRepository,
+    annotationRepo: DocumentAnnotationRepository,
     currentTheme: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
     pendingPushDeepLink: PushDeepLink?,
@@ -470,7 +474,8 @@ private fun RoleRoutedWorkspace(
                     handoverRepo = handoverRepo,
                     conditionChecklistRepo = conditionChecklistRepo,
                     documentRepo = documentRepo,
-                    paymentReceiptRepo = paymentReceiptRepo
+                    paymentReceiptRepo = paymentReceiptRepo,
+                    annotationRepo = annotationRepo
                 ) as T
         }
     )
@@ -501,7 +506,8 @@ private fun RoleRoutedWorkspace(
                     handoverRepo = handoverRepo,
                     conditionChecklistRepo = conditionChecklistRepo,
                     documentRepo = documentRepo,
-                    paymentReceiptRepo = paymentReceiptRepo
+                    paymentReceiptRepo = paymentReceiptRepo,
+                    annotationRepo = annotationRepo
                 ) as T
         }
     )

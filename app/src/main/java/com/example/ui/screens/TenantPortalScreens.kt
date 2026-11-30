@@ -133,7 +133,9 @@ import com.example.ui.components.BuildingMapPreviewCard
 import com.example.ui.components.DepositSettlementSummaryCard
 import com.example.ui.components.DocumentScannerModal
 import com.example.ui.components.DocumentVaultDialog
+import com.example.ui.components.DocumentVaultTab
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.buildCategorizedVaultState
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.MoveInChecklistPdfViewerDialog
@@ -155,6 +157,7 @@ import com.example.ui.components.TenantMoveOutNoticeDialog
 import com.example.ui.components.TenantPreviewDocument
 import com.example.ui.components.TenantRenewalOfferCard
 import com.example.ui.components.TenantRenewalOfferReviewDialog
+import com.example.ui.components.annotationTarget
 import com.example.ui.components.exportDepositSettlementPdf
 import com.example.ui.components.exportMoveInChecklistPdf
 import com.example.ui.theme.BrushedSilver
@@ -218,6 +221,7 @@ fun TenantDashboardScreen(
     val conditionChecklistsState by viewModel.conditionChecklists.collectAsStateWithLifecycle()
     val settlementsState by viewModel.depositSettlements.collectAsStateWithLifecycle()
     val scannedDocsState by viewModel.scannedDocuments.collectAsStateWithLifecycle()
+    val activeAnnotationsState by viewModel.activeDocumentAnnotations.collectAsStateWithLifecycle()
     val paymentReceiptsState by viewModel.paymentReceipts.collectAsStateWithLifecycle()
     val scanOcrState by viewModel.scanOcrState.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
@@ -232,6 +236,29 @@ fun TenantDashboardScreen(
     val conditionChecklists = (conditionChecklistsState as? UiState.Success)?.data ?: emptyList()
     val settlements = (settlementsState as? UiState.Success)?.data ?: emptyList()
     val scannedDocuments = (scannedDocsState as? UiState.Success)?.data ?: emptyList()
+    val activeAnnotations = (activeAnnotationsState as? UiState.Success)?.data ?: emptyList()
+    val fallbackSignaturesByLeaseId = remember(conditionChecklists) {
+        conditionChecklists.associate { it.leaseId to (it.landlordSignature to it.tenantSignature) }
+    }
+    val vaultSummaryState = remember(
+        scannedDocuments,
+        tenantLeases,
+        paymentReceipts,
+        payments,
+        invoices,
+        announcements,
+        fallbackSignaturesByLeaseId
+    ) {
+        buildCategorizedVaultState(
+            documents = scannedDocuments,
+            leases = tenantLeases,
+            paymentReceipts = paymentReceipts,
+            payments = payments,
+            invoices = invoices,
+            announcements = announcements,
+            fallbackSignaturesByLeaseId = fallbackSignaturesByLeaseId
+        )
+    }
     val dueReminders = remember(invoices) {
         RentReminderEngine.evaluateInvoices(invoices, respectCooldown = false)
     }
@@ -245,6 +272,12 @@ fun TenantDashboardScreen(
     var showTenantVault by remember { mutableStateOf(false) }
     var showTenantScanner by remember { mutableStateOf(false) }
     var previewDocument by remember { mutableStateOf<TenantPreviewDocument?>(null) }
+
+    LaunchedEffect(previewDocument?.annotationTarget?.documentId, showTenantVault) {
+        if (!showTenantVault) {
+            viewModel.setActiveAnnotatedDocument(previewDocument?.annotationTarget?.documentId)
+        }
+    }
 
     LaunchedEffect(
         deepLinkTarget,
@@ -699,7 +732,7 @@ fun TenantDashboardScreen(
             }
         }
 
-        if (activeLease != null || scannedDocuments.isNotEmpty()) {
+        if (activeLease != null || vaultSummaryState.totalCount > 0) {
             item(key = "tenant_unit_documents_card") {
                 Card(
                     shape = MaterialTheme.shapes.medium,
@@ -716,13 +749,16 @@ fun TenantDashboardScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Unit Documents & Leases", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    text = if (scannedDocuments.isEmpty()) "View shared leases or scan your M-Pesa/bank receipts."
-                                    else "${scannedDocuments.size} document(s) in your unit vault",
+                                    text = if (vaultSummaryState.totalCount == 0) {
+                                        "View shared leases, receipts, or notices in your vault."
+                                    } else {
+                                        "${vaultSummaryState.leases.size} lease(s) • ${vaultSummaryState.receipts.size} receipt(s) • ${vaultSummaryState.notices.size} notice(s)"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            StatusPill("${scannedDocuments.size}", PillTone.INFO)
+                            StatusPill("${vaultSummaryState.totalCount}", PillTone.INFO)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
@@ -909,7 +945,32 @@ fun TenantDashboardScreen(
             onToggleTenantVisibility = { _, _ -> },
             onDeleteDocument = { doc -> viewModel.deleteScannedDocument(doc.id) },
             onDismiss = { showTenantVault = false },
-            preferPreviewSheet = true
+            preferPreviewSheet = true,
+            leases = tenantLeases,
+            paymentReceipts = paymentReceipts,
+            payments = payments,
+            invoices = invoices,
+            announcements = announcements,
+            landlordFallbackSignature = activeConditionChecklist?.landlordSignature,
+            tenantFallbackSignature = activeConditionChecklist?.tenantSignature,
+            fallbackSignaturesByLeaseId = fallbackSignaturesByLeaseId,
+            initialTab = DocumentVaultTab.LEASES,
+            annotations = activeAnnotations,
+            authorUid = currentUser.userId,
+            authorName = currentUser.fullName,
+            onActivePreviewDocChanged = { docId -> viewModel.setActiveAnnotatedDocument(docId) },
+            onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
+            onUpdateAnnotation = { existing, noteText, color, excerpt ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt)
+            },
+            onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
+            onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
+            onBatchRecolorAnnotations = { items, color ->
+                viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchDeleteAnnotations = { items ->
+                viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
+            }
         )
     }
 
@@ -985,8 +1046,28 @@ fun TenantDashboardScreen(
     }
 
     previewDocument?.let { doc ->
+        val targetDocId = doc.annotationTarget?.documentId
+        val scopedAnnotations = remember(activeAnnotations, targetDocId) {
+            if (targetDocId.isNullOrBlank()) emptyList()
+            else activeAnnotations.filter { it.documentId == targetDocId }
+        }
         TenantDocumentPreviewSheet(
             document = doc,
+            annotations = scopedAnnotations,
+            authorUid = currentUser.userId,
+            authorName = currentUser.fullName,
+            onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
+            onUpdateAnnotation = { existing, noteText, color, excerpt ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt)
+            },
+            onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
+            onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
+            onBatchRecolorAnnotations = { items, color ->
+                viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchDeleteAnnotations = { items ->
+                viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
+            },
             onDismiss = { previewDocument = null }
         )
     }
@@ -1034,6 +1115,7 @@ fun TenantPaymentsScreen(
     val paymentHistoryState by viewModel.paymentHistory.collectAsStateWithLifecycle()
     val paymentReceiptsState by viewModel.paymentReceipts.collectAsStateWithLifecycle()
     val paymentReceiptsByInvoiceId by viewModel.paymentReceiptsByInvoiceId.collectAsStateWithLifecycle()
+    val activeAnnotationsState by viewModel.activeDocumentAnnotations.collectAsStateWithLifecycle()
     val scanOcrState by viewModel.scanOcrState.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
 
@@ -1045,6 +1127,7 @@ fun TenantPaymentsScreen(
     val invoices = (invoicesState as? UiState.Success)?.data ?: emptyList()
     val payments = (paymentsState as? UiState.Success)?.data ?: emptyList()
     val paymentReceipts = (paymentReceiptsState as? UiState.Success)?.data ?: emptyList()
+    val activeAnnotations = (activeAnnotationsState as? UiState.Success)?.data ?: emptyList()
     val historyCount = (paymentHistoryState as? UiState.Success)?.data?.entries?.size ?: 0
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -1062,6 +1145,10 @@ fun TenantPaymentsScreen(
     var showPayDialog by remember { mutableStateOf(false) }
     var previewDocument by remember { mutableStateOf<TenantPreviewDocument?>(null) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(previewDocument?.annotationTarget?.documentId) {
+        viewModel.setActiveAnnotatedDocument(previewDocument?.annotationTarget?.documentId)
+    }
 
     LaunchedEffect(initialPrefilledReceipt) {
         if (initialPrefilledReceipt != null) {
@@ -1789,8 +1876,28 @@ fun TenantPaymentsScreen(
     }
 
     previewDocument?.let { doc ->
+        val targetDocId = doc.annotationTarget?.documentId
+        val scopedAnnotations = remember(activeAnnotations, targetDocId) {
+            if (targetDocId.isNullOrBlank()) emptyList()
+            else activeAnnotations.filter { it.documentId == targetDocId }
+        }
         TenantDocumentPreviewSheet(
             document = doc,
+            annotations = scopedAnnotations,
+            authorUid = currentUser.userId,
+            authorName = currentUser.fullName,
+            onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
+            onUpdateAnnotation = { existing, noteText, color, excerpt ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt)
+            },
+            onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
+            onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
+            onBatchRecolorAnnotations = { items, color ->
+                viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchDeleteAnnotations = { items ->
+                viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
+            },
             onDismiss = { previewDocument = null }
         )
     }

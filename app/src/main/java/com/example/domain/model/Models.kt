@@ -289,6 +289,18 @@ enum class ScanFilterMode(val label: String) {
     BLACK_AND_WHITE("B&W High Contrast")
 }
 
+enum class AnnotationType(val label: String) {
+    HIGHLIGHT("Highlight"),
+    STICKY_NOTE("Sticky Note")
+}
+
+enum class AnnotationColor(val label: String) {
+    AMBER("Amber"),
+    COBALT("Cobalt"),
+    EMERALD("Emerald"),
+    ROSE("Rose")
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -1957,6 +1969,118 @@ data class ScannedDocument(
         const val MAX_PAGES = 4
         const val MAX_SINGLE_PAGE_CHARS = 350_000
         const val MAX_TOTAL_PAYLOAD_CHARS = 700_000
+    }
+}
+
+enum class AnnotationVisibility(val label: String) {
+    PRIVATE("Private"),
+    SHARED("Shared")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DocumentAnnotation(
+    @DocumentId val id: String = "",
+    val documentId: String = "",
+    val documentSource: String = SOURCE_LEASE,
+    val leaseId: String = "",
+    val orgId: String = "",
+    val propertyId: String = "",
+    val unitId: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val authorRole: String = UserRole.TENANT.name,
+    val visibility: String = AnnotationVisibility.PRIVATE.name,
+    val viewerUids: List<String> = emptyList(),
+    val type: String = AnnotationType.STICKY_NOTE.name,
+    val color: String = AnnotationColor.AMBER.name,
+    val pageIndex: Int = 0,
+    val normalizedX: Double = 0.5,
+    val normalizedY: Double = 0.5,
+    val normalizedWidth: Double = DEFAULT_HIGHLIGHT_WIDTH,
+    val normalizedHeight: Double = DEFAULT_HIGHLIGHT_HEIGHT,
+    val noteText: String = "",
+    val highlightedText: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun typeEnum(): AnnotationType = safeEnum(type, AnnotationType.STICKY_NOTE)
+    fun colorEnum(): AnnotationColor = safeEnum(color, AnnotationColor.AMBER)
+    fun visibilityEnum(): AnnotationVisibility = safeEnum(visibility, AnnotationVisibility.PRIVATE)
+    fun isShared(): Boolean = visibilityEnum() == AnnotationVisibility.SHARED
+    fun authorRoleEnum(): UserRole = safeEnum(authorRole, UserRole.TENANT)
+    fun isOwnedBy(uid: String): Boolean = uid.isNotBlank() && authorUid == uid
+
+    fun resolvedViewerUids(
+        sharedParticipantUids: List<String> = viewerUids,
+        targetVisibility: AnnotationVisibility = visibilityEnum()
+    ): List<String> {
+        val cleanAuthor = authorUid.trim()
+        val base = buildList {
+            if (cleanAuthor.isNotBlank()) add(cleanAuthor)
+            if (targetVisibility == AnnotationVisibility.SHARED) {
+                sharedParticipantUids.forEach { raw ->
+                    val clean = raw.trim()
+                    if (clean.isNotBlank()) add(clean)
+                }
+            }
+        }
+        return base.distinct().take(MAX_VIEWER_UIDS)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> {
+        val cleanVisibility = visibilityEnum()
+        val resolvedViewers = resolvedViewerUids(viewerUids, cleanVisibility)
+        return mapOf(
+            "documentId" to documentId.trim(),
+            "documentSource" to (documentSource.takeIf { it in VALID_SOURCES } ?: SOURCE_LEASE),
+            "leaseId" to leaseId.trim().take(128),
+            "orgId" to orgId.trim(),
+            "propertyId" to propertyId.trim(),
+            "unitId" to unitId.trim().take(128),
+            "authorUid" to authorUid.trim(),
+            "authorName" to authorName.trim().ifBlank { authorRoleEnum().label }.take(100),
+            "authorRole" to authorRoleEnum().name,
+            "visibility" to cleanVisibility.name,
+            "viewerUids" to resolvedViewers,
+            "type" to typeEnum().name,
+            "color" to colorEnum().name,
+            "pageIndex" to pageIndex.coerceIn(0, MAX_PAGE_INDEX),
+            "normalizedX" to normalizedX.coerceIn(0.0, 1.0),
+            "normalizedY" to normalizedY.coerceIn(0.0, 1.0),
+            "normalizedWidth" to normalizedWidth.coerceIn(MIN_BOX_SIZE, 1.0),
+            "normalizedHeight" to normalizedHeight.coerceIn(MIN_BOX_SIZE, 1.0),
+            "noteText" to noteText.trim().take(MAX_NOTE_LENGTH),
+            "highlightedText" to highlightedText?.trim()?.take(MAX_HIGHLIGHT_EXCERPT_LENGTH)?.takeIf { it.isNotBlank() },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
+    }
+
+    companion object {
+        const val SOURCE_LEASE = "LEASE"
+        const val SOURCE_SCANNED_DOCUMENT = "SCANNED_DOCUMENT"
+        const val SOURCE_PAYMENT_RECEIPT = "PAYMENT_RECEIPT"
+        const val SOURCE_PAYMENT = "PAYMENT"
+        const val SOURCE_INVOICE = "INVOICE"
+        const val SOURCE_ANNOUNCEMENT = "ANNOUNCEMENT"
+        val VALID_SOURCES = setOf(
+            SOURCE_LEASE,
+            SOURCE_SCANNED_DOCUMENT,
+            SOURCE_PAYMENT_RECEIPT,
+            SOURCE_PAYMENT,
+            SOURCE_INVOICE,
+            SOURCE_ANNOUNCEMENT
+        )
+        const val MAX_VIEWER_UIDS = 20
+        const val MAX_PAGE_INDEX = 50
+        const val MAX_NOTE_LENGTH = 500
+        const val MAX_HIGHLIGHT_EXCERPT_LENGTH = 300
+        const val MIN_BOX_SIZE = 0.01
+        const val DEFAULT_HIGHLIGHT_WIDTH = 0.36
+        const val DEFAULT_HIGHLIGHT_HEIGHT = 0.038
+        const val DEFAULT_STICKY_SIZE = 0.08
     }
 }
 

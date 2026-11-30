@@ -4705,6 +4705,1104 @@ test("RecurringInvoiceSchedule RBAC, lease-only grace period invariant, and DRAF
   );
 });
 
+test("DocumentAnnotation: tenant highlight and sticky note CRUD scoped to tenant lease & scanned lease doc with cross-tenant isolation", async () => {
+  const now = pastDate(30000);
+  const startMs = Date.now() - 30 * 86400000;
+  const endMs = Date.now() + 335 * 86400000;
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await seedUser(db, { uid: LANDLORD_UID, fullName: "Wanjiku Kamau", email: "landlord@example.com", roles: ["LANDLORD"], now });
+    await seedUser(db, { uid: TENANT_UID, fullName: "Brian Ochieng", email: "tenant@example.com", roles: ["TENANT"], now });
+    await seedUser(db, { uid: OTHER_TENANT_UID, fullName: "Other Tenant", email: "other@example.com", roles: ["TENANT"], now });
 
+    await db.collection("organizations").doc("org_ann").set({
+      name: "Kilimani Estates",
+      ownerUid: LANDLORD_UID,
+      country: "Kenya",
+      currency: "KES",
+      defaultDueDay: 5,
+      memberUids: [LANDLORD_UID],
+      suspended: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("properties").doc("prop_ann").set({
+      orgId: "org_ann",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      name: "Kilimani Heights",
+      category: "APARTMENTS",
+      city: "Nairobi",
+      neighborhood: "Kilimani",
+      addressLine: "Argwings Kodhek",
+      description: "Apartments",
+      imageRefs: [],
+      archived: false,
+      hasPublishedUnits: false,
+      totalUnitsCount: 1,
+      occupiedUnitsCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("units").doc("unit_ann").set({
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      propertyCity: "Nairobi",
+      propertyCategory: "APARTMENTS",
+      orgId: "org_ann",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      unitNumber: "A-12",
+      unitType: "ONE_BEDROOM",
+      rentCents: 4500000,
+      depositCents: 4500000,
+      status: "OCCUPIED",
+      amenities: [],
+      description: "1BR",
+      imageRefs: [],
+      published: false,
+      currentTenantUid: TENANT_UID,
+      currentLeaseId: "lease_ann_1",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("leases").doc("lease_ann_1").set({
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_ann",
+      unitNumber: "A-12",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      tenantPhone: "+254712345678",
+      rentCents: 4500000,
+      depositCents: 4500000,
+      startDateEpochMs: startMs,
+      endDateEpochMs: endMs,
+      dueDayOfMonth: 5,
+      status: "ACTIVE",
+      creditBalanceCents: 0,
+      termsSummary: "Standard 12-month tenancy",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("scanned_documents").doc("scan_lease_1").set({
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_ann",
+      unitNumber: "A-12",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      leaseId: "lease_ann_1",
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      documentType: "LEASE_AGREEMENT",
+      title: "Signed Lease PDF Scan",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: ["data:image/jpeg;base64,abc"],
+      aiExtracted: false,
+      tenantVisible: true,
+      uploadedByUid: LANDLORD_UID,
+      uploadedByName: "Wanjiku Kamau",
+      uploadedByRole: "LANDLORD",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("scanned_documents").doc("scan_receipt_1").set({
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_ann",
+      unitNumber: "A-12",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      leaseId: "lease_ann_1",
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      documentType: "PAYMENT_RECEIPT",
+      title: "Rent Receipt Scan",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: ["data:image/jpeg;base64,abc"],
+      aiExtracted: false,
+      tenantVisible: true,
+      uploadedByUid: LANDLORD_UID,
+      uploadedByName: "Wanjiku Kamau",
+      uploadedByRole: "LANDLORD",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("scanned_documents").doc("scan_hidden_1").set({
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_ann",
+      unitNumber: "A-12",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      leaseId: "lease_ann_1",
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      documentType: "OTHER",
+      title: "Landlord Internal Note Scan",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: ["data:image/jpeg;base64,abc"],
+      aiExtracted: false,
+      tenantVisible: false,
+      uploadedByUid: LANDLORD_UID,
+      uploadedByName: "Wanjiku Kamau",
+      uploadedByRole: "LANDLORD",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("invoices").doc("inv_ann_1").set({
+      invoiceNumber: "INV-202611-A12",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_ann",
+      unitNumber: "A-12",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      billingPeriod: "2026-11",
+      rentCents: 4500000,
+      extraChargesCents: 0,
+      previousBalanceCents: 0,
+      totalDueCents: 4500000,
+      paidCents: 4500000,
+      outstandingCents: 0,
+      dueDateEpochMs: endMs,
+      status: "PAID",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("payments").doc("pay_ann_1").set({
+      referenceCode: "UBK9M12P88",
+      leaseId: "lease_ann_1",
+      invoiceId: "inv_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_ann",
+      unitNumber: "A-12",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      amountCents: 4500000,
+      method: "MPESA",
+      paymentDateEpochMs: startMs + 86400000,
+      status: "VERIFIED",
+      recordedByUid: TENANT_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("announcements").doc("notice_ann_1").set({
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      propertyName: "Kilimani Heights",
+      ownerUid: LANDLORD_UID,
+      authorizedUids: [LANDLORD_UID],
+      targetUids: [TENANT_UID],
+      title: "Water Tank Servicing",
+      body: "Saturday 9am to 2pm.",
+      authorUid: LANDLORD_UID,
+      authorName: "Wanjiku Kamau",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
 
+  const tenantDb = authedDb(TENANT_UID, "tenant@example.com");
+  const otherTenantDb = authedDb(OTHER_TENANT_UID, "other@example.com");
+
+  // 1. Tenant CAN create a highlight and sticky note on their own TenancyLease
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_hl_1").set({
+      documentId: "lease_ann_1",
+      documentSource: "LEASE",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "HIGHLIGHT",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.12,
+      normalizedY: 0.34,
+      normalizedWidth: 0.45,
+      normalizedHeight: 0.04,
+      noteText: "Due date clause",
+      highlightedText: "Rent is due by the 5th of every month",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_note_1").set({
+      documentId: "lease_ann_1",
+      documentSource: "LEASE",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "COBALT",
+      pageIndex: 0,
+      normalizedX: 0.65,
+      normalizedY: 0.5,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Confirm water meter reading before move-in.",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Tenant CAN annotate all tenant-visible vault doc types (leases, scanned receipts, invoices, payments, notices),
+  //    but NOT hidden scanned documents or notices targeting other tenants.
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_scan_1").set({
+      documentId: "scan_lease_1",
+      documentSource: "SCANNED_DOCUMENT",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "EMERALD",
+      pageIndex: 0,
+      normalizedX: 0.3,
+      normalizedY: 0.4,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Signed copy page 1",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_scan_receipt_1").set({
+      documentId: "scan_receipt_1",
+      documentSource: "SCANNED_DOCUMENT",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "HIGHLIGHT",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.1,
+      normalizedY: 0.2,
+      normalizedWidth: 0.3,
+      normalizedHeight: 0.04,
+      noteText: "Receipt amount line",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_invoice_1").set({
+      documentId: "inv_ann_1",
+      documentSource: "INVOICE",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "HIGHLIGHT",
+      color: "COBALT",
+      pageIndex: 0,
+      normalizedX: 0.15,
+      normalizedY: 0.25,
+      normalizedWidth: 0.4,
+      normalizedHeight: 0.04,
+      noteText: "Paid balance line",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_payment_1").set({
+      documentId: "pay_ann_1",
+      documentSource: "PAYMENT",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "EMERALD",
+      pageIndex: 0,
+      normalizedX: 0.5,
+      normalizedY: 0.3,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Verified M-Pesa code",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_notice_1").set({
+      documentId: "notice_ann_1",
+      documentSource: "ANNOUNCEMENT",
+      leaseId: "",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "HIGHLIGHT",
+      color: "ROSE",
+      pageIndex: 0,
+      normalizedX: 0.2,
+      normalizedY: 0.45,
+      normalizedWidth: 0.5,
+      normalizedHeight: 0.04,
+      noteText: "Water shutoff hours",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    tenantDb.collection("document_annotations").doc("ann_hidden_scan_blocked").set({
+      documentId: "scan_hidden_1",
+      documentSource: "SCANNED_DOCUMENT",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "HIGHLIGHT",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.1,
+      normalizedY: 0.2,
+      normalizedWidth: 0.3,
+      normalizedHeight: 0.04,
+      noteText: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    otherTenantDb.collection("document_annotations").doc("ann_notice_blocked").set({
+      documentId: "notice_ann_1",
+      documentSource: "ANNOUNCEMENT",
+      leaseId: "",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "",
+      authorUid: OTHER_TENANT_UID,
+      authorName: "Other Tenant",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [OTHER_TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.2,
+      normalizedY: 0.2,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Not targeted",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Reject empty STICKY_NOTE or out-of-range coordinates
+  await assertFails(
+    tenantDb.collection("document_annotations").doc("ann_empty_note").set({
+      documentId: "lease_ann_1",
+      documentSource: "LEASE",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "ROSE",
+      pageIndex: 0,
+      normalizedX: 0.2,
+      normalizedY: 0.2,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Another tenant CANNOT create annotations on Brian's lease, read, list, update, or delete Brian's annotations
+  await assertFails(
+    otherTenantDb.collection("document_annotations").doc("ann_intruder").set({
+      documentId: "lease_ann_1",
+      documentSource: "LEASE",
+      leaseId: "lease_ann_1",
+      orgId: "org_ann",
+      propertyId: "prop_ann",
+      unitId: "unit_ann",
+      authorUid: OTHER_TENANT_UID,
+      authorName: "Intruder",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [OTHER_TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.2,
+      normalizedY: 0.2,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Unauthorized note",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(otherTenantDb.collection("document_annotations").doc("ann_note_1").get());
+  await assertFails(
+    otherTenantDb.collection("document_annotations")
+      .where("authorUid", "==", TENANT_UID)
+      .where("documentId", "==", "lease_ann_1")
+      .get()
+  );
+  await assertFails(
+    otherTenantDb.collection("document_annotations").doc("ann_note_1").update({
+      noteText: "Tampered",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(otherTenantDb.collection("document_annotations").doc("ann_note_1").delete());
+
+  // 5. Author tenant CAN list scoped by authorUid + documentId, update noteText/color, batch move/recolor/delete, and delete
+  const listSnap = await assertSucceeds(
+    tenantDb.collection("document_annotations")
+      .where("authorUid", "==", TENANT_UID)
+      .where("documentId", "==", "lease_ann_1")
+      .get()
+  );
+  assert.equal(listSnap.docs.length, 2);
+
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ann_note_1").update({
+      color: "ROSE",
+      noteText: "Updated reminder: ask landlord about sub-meter.",
+      updatedAt: pastDate(500),
+    })
+  );
+  // Reject immutable field mutation (authorUid)
+  await assertFails(
+    tenantDb.collection("document_annotations").doc("ann_note_1").update({
+      authorUid: OTHER_TENANT_UID,
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Batch move and batch recolor across multiple annotations via WriteBatch succeed for owner
+  const moveBatch = tenantDb.batch();
+  const moveTs = pastDate(350);
+  moveBatch.update(tenantDb.collection("document_annotations").doc("ann_hl_1"), {
+    normalizedX: 0.22,
+    normalizedY: 0.44,
+    updatedAt: moveTs,
+  });
+  moveBatch.update(tenantDb.collection("document_annotations").doc("ann_note_1"), {
+    normalizedX: 0.75,
+    normalizedY: 0.6,
+    updatedAt: moveTs,
+  });
+  await assertSucceeds(moveBatch.commit());
+
+  const recolorBatch = tenantDb.batch();
+  const recolorTs = pastDate(300);
+  recolorBatch.update(tenantDb.collection("document_annotations").doc("ann_hl_1"), {
+    color: "EMERALD",
+    updatedAt: recolorTs,
+  });
+  recolorBatch.update(tenantDb.collection("document_annotations").doc("ann_note_1"), {
+    color: "EMERALD",
+    updatedAt: recolorTs,
+  });
+  await assertSucceeds(recolorBatch.commit());
+
+  // Other tenant CANNOT batch recolor or batch delete Brian's annotations
+  const intruderBatch = otherTenantDb.batch();
+  intruderBatch.update(otherTenantDb.collection("document_annotations").doc("ann_hl_1"), {
+    color: "AMBER",
+    updatedAt: pastDate(250),
+  });
+  intruderBatch.delete(otherTenantDb.collection("document_annotations").doc("ann_note_1"));
+  await assertFails(intruderBatch.commit());
+
+  // Owner CAN batch delete multiple annotations atomically
+  const deleteBatch = tenantDb.batch();
+  deleteBatch.delete(tenantDb.collection("document_annotations").doc("ann_hl_1"));
+  deleteBatch.delete(tenantDb.collection("document_annotations").doc("ann_scan_1"));
+  await assertSucceeds(deleteBatch.commit());
+});
+
+test("DocumentAnnotation: shared annotations between landlord, manager, and tenant enforce visibility, ownership, and hidden-scan rules", async () => {
+  const now = pastDate(30000);
+  const startMs = Date.now() - 30 * 86400000;
+  const endMs = Date.now() + 335 * 86400000;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await seedUser(db, { uid: LANDLORD_UID, fullName: "Wanjiku Kamau", email: "landlord@example.com", roles: ["LANDLORD"], now });
+    await seedUser(db, { uid: MANAGER_UID, fullName: "Grace Njeri", email: "manager@example.com", roles: ["PROPERTY_MANAGER"], now });
+    await seedUser(db, { uid: TENANT_UID, fullName: "Brian Ochieng", email: "tenant@example.com", roles: ["TENANT"], now });
+    await seedUser(db, { uid: OTHER_TENANT_UID, fullName: "Outsider", email: "other@example.com", roles: ["TENANT"], now });
+
+    await db.collection("organizations").doc("org_sh").set({
+      name: "Shared Estates",
+      ownerUid: LANDLORD_UID,
+      country: "Kenya",
+      currency: "KES",
+      defaultDueDay: 5,
+      memberUids: [LANDLORD_UID, MANAGER_UID],
+      suspended: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("leases").doc("lease_sh_1").set({
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      propertyName: "Riverside Court",
+      unitId: "unit_sh",
+      unitNumber: "B4",
+      ownerUid: LANDLORD_UID,
+      managerUids: [MANAGER_UID],
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      tenantPhone: "+254712345678",
+      rentCents: 3500000,
+      depositCents: 3500000,
+      startDateEpochMs: startMs,
+      endDateEpochMs: endMs,
+      dueDayOfMonth: 5,
+      status: "ACTIVE",
+      creditBalanceCents: 0,
+      termsSummary: "Shared terms",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("scanned_documents").doc("scan_sh_visible").set({
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      propertyName: "Riverside Court",
+      unitId: "unit_sh",
+      unitNumber: "B4",
+      ownerUid: LANDLORD_UID,
+      managerUids: [MANAGER_UID],
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      leaseId: "lease_sh_1",
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      documentType: "LEASE_AGREEMENT",
+      title: "Shared Lease Scan",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: ["data:image/jpeg;base64,abc"],
+      aiExtracted: false,
+      tenantVisible: true,
+      uploadedByUid: LANDLORD_UID,
+      uploadedByName: "Wanjiku Kamau",
+      uploadedByRole: "LANDLORD",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("scanned_documents").doc("scan_sh_hidden").set({
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      propertyName: "Riverside Court",
+      unitId: "unit_sh",
+      unitNumber: "B4",
+      ownerUid: LANDLORD_UID,
+      managerUids: [MANAGER_UID],
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      leaseId: "lease_sh_1",
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      documentType: "OTHER",
+      title: "Private Landlord Scan",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: ["data:image/jpeg;base64,abc"],
+      aiExtracted: false,
+      tenantVisible: false,
+      uploadedByUid: LANDLORD_UID,
+      uploadedByName: "Wanjiku Kamau",
+      uploadedByRole: "LANDLORD",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("invoices").doc("inv_sh_1").set({
+      invoiceNumber: "INV-202611-B4",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      propertyName: "Riverside Court",
+      unitId: "unit_sh",
+      unitNumber: "B4",
+      ownerUid: LANDLORD_UID,
+      managerUids: [MANAGER_UID],
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      billingPeriod: "2026-11",
+      rentCents: 3500000,
+      extraChargesCents: 0,
+      previousBalanceCents: 0,
+      totalDueCents: 3500000,
+      paidCents: 0,
+      outstandingCents: 3500000,
+      dueDateEpochMs: endMs,
+      status: "ISSUED",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("payments").doc("pay_sh_1").set({
+      referenceCode: "UBK11199",
+      leaseId: "lease_sh_1",
+      invoiceId: "inv_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      propertyName: "Riverside Court",
+      unitId: "unit_sh",
+      unitNumber: "B4",
+      ownerUid: LANDLORD_UID,
+      managerUids: [MANAGER_UID],
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      amountCents: 3500000,
+      method: "MPESA",
+      paymentDateEpochMs: startMs + 86400000,
+      status: "VERIFIED",
+      recordedByUid: TENANT_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("announcements").doc("notice_sh_1").set({
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      propertyName: "Riverside Court",
+      ownerUid: LANDLORD_UID,
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      targetUids: [TENANT_UID],
+      title: "Gate Maintenance",
+      body: "Friday morning.",
+      authorUid: LANDLORD_UID,
+      authorName: "Wanjiku Kamau",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const landlordDb = authedDb(LANDLORD_UID, "landlord@example.com");
+  const managerDb = authedDb(MANAGER_UID, "manager@example.com");
+  const tenantDb = authedDb(TENANT_UID, "tenant@example.com");
+  const outsiderDb = authedDb(OTHER_TENANT_UID, "other@example.com");
+
+  // 1. Landlord CAN create a PRIVATE and a SHARED annotation on lease_sh_1; Manager CAN create SHARED on invoice
+  await assertSucceeds(
+    landlordDb.collection("document_annotations").doc("ll_priv_1").set({
+      documentId: "lease_sh_1",
+      documentSource: "LEASE",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: LANDLORD_UID,
+      authorName: "Wanjiku Kamau",
+      authorRole: "LANDLORD",
+      visibility: "PRIVATE",
+      viewerUids: [LANDLORD_UID],
+      type: "STICKY_NOTE",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.2,
+      normalizedY: 0.2,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Internal landlord reminder only",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    landlordDb.collection("document_annotations").doc("ll_shared_1").set({
+      documentId: "lease_sh_1",
+      documentSource: "LEASE",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: LANDLORD_UID,
+      authorName: "Wanjiku Kamau",
+      authorRole: "LANDLORD",
+      visibility: "SHARED",
+      viewerUids: [LANDLORD_UID, MANAGER_UID, TENANT_UID],
+      type: "HIGHLIGHT",
+      color: "COBALT",
+      pageIndex: 0,
+      normalizedX: 0.15,
+      normalizedY: 0.3,
+      normalizedWidth: 0.5,
+      normalizedHeight: 0.05,
+      noteText: "Please confirm move-in inspection clause",
+      highlightedText: "Security deposit equals one month rent",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    managerDb.collection("document_annotations").doc("mgr_shared_inv").set({
+      documentId: "inv_sh_1",
+      documentSource: "INVOICE",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: MANAGER_UID,
+      authorName: "Grace Njeri",
+      authorRole: "PROPERTY_MANAGER",
+      visibility: "SHARED",
+      viewerUids: [MANAGER_UID, LANDLORD_UID, TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "EMERALD",
+      pageIndex: 0,
+      normalizedX: 0.4,
+      normalizedY: 0.4,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Water sub-meter added by caretaker",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Tenant CAN create both PRIVATE and SHARED annotations on lease_sh_1
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ten_priv_1").set({
+      documentId: "lease_sh_1",
+      documentSource: "LEASE",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "PRIVATE",
+      viewerUids: [TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "ROSE",
+      pageIndex: 0,
+      normalizedX: 0.7,
+      normalizedY: 0.7,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Personal budget check",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    tenantDb.collection("document_annotations").doc("ten_shared_1").set({
+      documentId: "lease_sh_1",
+      documentSource: "LEASE",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "SHARED",
+      viewerUids: [TENANT_UID, LANDLORD_UID, MANAGER_UID],
+      type: "STICKY_NOTE",
+      color: "EMERALD",
+      pageIndex: 0,
+      normalizedX: 0.5,
+      normalizedY: 0.5,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Agreed — meter reading confirmed",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Hidden scan safeguard: Landlord CAN create PRIVATE on scan_sh_hidden, CANNOT create SHARED
+  await assertSucceeds(
+    landlordDb.collection("document_annotations").doc("ll_hidden_priv").set({
+      documentId: "scan_sh_hidden",
+      documentSource: "SCANNED_DOCUMENT",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: LANDLORD_UID,
+      authorName: "Wanjiku Kamau",
+      authorRole: "LANDLORD",
+      visibility: "PRIVATE",
+      viewerUids: [LANDLORD_UID],
+      type: "STICKY_NOTE",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.25,
+      normalizedY: 0.25,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Private scan memo",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    landlordDb.collection("document_annotations").doc("ll_hidden_shared_bad").set({
+      documentId: "scan_sh_hidden",
+      documentSource: "SCANNED_DOCUMENT",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: LANDLORD_UID,
+      authorName: "Wanjiku Kamau",
+      authorRole: "LANDLORD",
+      visibility: "SHARED",
+      viewerUids: [LANDLORD_UID, TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.25,
+      normalizedY: 0.25,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Cannot share hidden scan note",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Landlord ALSO cannot toggle existing PRIVATE note on hidden scan to SHARED
+  await assertFails(
+    landlordDb.collection("document_annotations").doc("ll_hidden_priv").update({
+      visibility: "SHARED",
+      viewerUids: [LANDLORD_UID, TENANT_UID],
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Landlord CAN create SHARED annotation on tenant-visible scan, payment, and announcement
+  await assertSucceeds(
+    landlordDb.collection("document_annotations").doc("ll_vis_scan_shared").set({
+      documentId: "scan_sh_visible",
+      documentSource: "SCANNED_DOCUMENT",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: LANDLORD_UID,
+      authorName: "Wanjiku Kamau",
+      authorRole: "LANDLORD",
+      visibility: "SHARED",
+      viewerUids: [LANDLORD_UID, TENANT_UID],
+      type: "HIGHLIGHT",
+      color: "COBALT",
+      pageIndex: 0,
+      normalizedX: 0.1,
+      normalizedY: 0.2,
+      normalizedWidth: 0.3,
+      normalizedHeight: 0.04,
+      noteText: "Countersigned section",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Cross-visibility & queries:
+  //    Tenant lists SHARED annotations on lease_sh_1 -> sees ll_shared_1 and ten_shared_1 (NOT ll_priv_1)
+  const tenantSharedSnap = await assertSucceeds(
+    tenantDb.collection("document_annotations")
+      .where("documentId", "==", "lease_sh_1")
+      .where("visibility", "==", "SHARED")
+      .where("viewerUids", "array-contains", TENANT_UID)
+      .get()
+  );
+  assert.deepEqual(tenantSharedSnap.docs.map((d) => d.id).sort(), ["ll_shared_1", "ten_shared_1"]);
+
+  //    Landlord lists SHARED annotations on lease_sh_1 -> sees ll_shared_1 and ten_shared_1 (NOT ten_priv_1)
+  const landlordSharedSnap = await assertSucceeds(
+    landlordDb.collection("document_annotations")
+      .where("documentId", "==", "lease_sh_1")
+      .where("visibility", "==", "SHARED")
+      .where("viewerUids", "array-contains", LANDLORD_UID)
+      .get()
+  );
+  assert.deepEqual(landlordSharedSnap.docs.map((d) => d.id).sort(), ["ll_shared_1", "ten_shared_1"]);
+
+  //    Private notes blocked on direct get across parties; outsider blocked on everything
+  await assertFails(tenantDb.collection("document_annotations").doc("ll_priv_1").get());
+  await assertFails(landlordDb.collection("document_annotations").doc("ten_priv_1").get());
+  await assertFails(outsiderDb.collection("document_annotations").doc("ll_shared_1").get());
+
+  // 4. Role spoofing & non-participant viewerUids denied
+  await assertFails(
+    tenantDb.collection("document_annotations").doc("spoof_role").set({
+      documentId: "lease_sh_1",
+      documentSource: "LEASE",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "LANDLORD",
+      visibility: "SHARED",
+      viewerUids: [TENANT_UID, LANDLORD_UID],
+      type: "STICKY_NOTE",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.2,
+      normalizedY: 0.2,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Spoofed role",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    tenantDb.collection("document_annotations").doc("outsider_viewer").set({
+      documentId: "lease_sh_1",
+      documentSource: "LEASE",
+      leaseId: "lease_sh_1",
+      orgId: "org_sh",
+      propertyId: "prop_sh",
+      unitId: "unit_sh",
+      authorUid: TENANT_UID,
+      authorName: "Brian Ochieng",
+      authorRole: "TENANT",
+      visibility: "SHARED",
+      viewerUids: [TENANT_UID, OTHER_TENANT_UID],
+      type: "STICKY_NOTE",
+      color: "AMBER",
+      pageIndex: 0,
+      normalizedX: 0.2,
+      normalizedY: 0.2,
+      normalizedWidth: 0.08,
+      normalizedHeight: 0.08,
+      noteText: "Outsider viewer leak",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Strict author-only mutation on shared annotations
+  await assertFails(
+    tenantDb.collection("document_annotations").doc("ll_shared_1").update({
+      noteText: "Tenant trying to alter landlord note",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(tenantDb.collection("document_annotations").doc("ll_shared_1").delete());
+  await assertFails(
+    landlordDb.collection("document_annotations").doc("ten_shared_1").update({
+      color: "ROSE",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(landlordDb.collection("document_annotations").doc("ten_shared_1").delete());
+
+  // 6. Author CAN toggle PRIVATE <-> SHARED individually and via WriteBatch
+  await assertSucceeds(
+    landlordDb.collection("document_annotations").doc("ll_priv_1").update({
+      visibility: "SHARED",
+      viewerUids: [LANDLORD_UID, MANAGER_UID, TENANT_UID],
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertSucceeds(tenantDb.collection("document_annotations").doc("ll_priv_1").get());
+
+  const toggleBatch = landlordDb.batch();
+  const batchTs = pastDate(300);
+  toggleBatch.update(landlordDb.collection("document_annotations").doc("ll_priv_1"), {
+    visibility: "PRIVATE",
+    viewerUids: [LANDLORD_UID],
+    updatedAt: batchTs,
+  });
+  toggleBatch.update(landlordDb.collection("document_annotations").doc("ll_shared_1"), {
+    visibility: "PRIVATE",
+    viewerUids: [LANDLORD_UID],
+    updatedAt: batchTs,
+  });
+  await assertSucceeds(toggleBatch.commit());
+  await assertFails(tenantDb.collection("document_annotations").doc("ll_shared_1").get());
+});

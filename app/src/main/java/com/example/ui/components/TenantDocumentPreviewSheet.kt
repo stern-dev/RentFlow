@@ -86,6 +86,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -117,6 +118,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.data.repository.AnnotationPositionUpdate
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.DownloadedPdfResult
 import com.example.domain.finance.PaymentReceiptPdfGenerator
@@ -124,13 +126,18 @@ import com.example.domain.finance.PdfDownloadHelper
 import com.example.domain.finance.PdfPrintAndShareHelper
 import com.example.domain.finance.ReportExporter
 import com.example.domain.model.Announcement
+import com.example.domain.model.AnnotationColor
+import com.example.domain.model.AnnotationType
+import com.example.domain.model.AnnotationVisibility
 import com.example.domain.model.DigitalSignature
+import com.example.domain.model.DocumentAnnotation
 import com.example.domain.model.Invoice
 import com.example.domain.model.Lease
 import com.example.domain.model.Payment
 import com.example.domain.model.PaymentReceiptPdf
 import com.example.domain.model.PaymentReceiptStatus
 import com.example.domain.model.ScannedDocument
+import com.example.domain.model.UserRole
 import com.example.ui.media.DocumentScanProcessor
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.PaperWhite
@@ -392,6 +399,17 @@ fun TenantDocumentPreviewSheet(
     canDeleteVaultDoc: Boolean = false,
     onDeleteVaultDocument: ((ScannedDocument) -> Unit)? = null,
     initialFullscreen: Boolean = false,
+    annotations: List<DocumentAnnotation> = emptyList(),
+    authorUid: String = "",
+    authorName: String = "",
+    authorRole: UserRole = UserRole.TENANT,
+    onCreateAnnotation: ((DocumentAnnotation) -> Unit)? = null,
+    onUpdateAnnotation: ((existing: DocumentAnnotation, noteText: String, color: AnnotationColor, highlightedText: String?, visibility: AnnotationVisibility, sharedParticipantUids: List<String>) -> Unit)? = null,
+    onDeleteAnnotation: ((DocumentAnnotation) -> Unit)? = null,
+    onBatchMoveAnnotations: ((List<AnnotationPositionUpdate>) -> Unit)? = null,
+    onBatchRecolorAnnotations: ((List<DocumentAnnotation>, AnnotationColor) -> Unit)? = null,
+    onBatchUpdateAnnotationVisibility: ((List<DocumentAnnotation>, AnnotationVisibility, List<String>) -> Unit)? = null,
+    onBatchDeleteAnnotations: ((List<DocumentAnnotation>) -> Unit)? = null,
     customPdfPreparer: (suspend (TenantPreviewDocument) -> Result<DocumentPreviewRenderState.Ready>)? = null,
     customPageRenderer: (suspend (DocumentPreviewRenderState.Ready, Int) -> ImageBitmap?)? = null,
     onDownloadPdfOverride: ((DocumentPreviewRenderState.Ready) -> Unit)? = null,
@@ -412,6 +430,30 @@ fun TenantDocumentPreviewSheet(
     var isDownloading by remember(document.stableKey) { mutableStateOf(false) }
     var actionFeedback by remember(document.stableKey) { mutableStateOf<PreviewActionFeedback?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var activeAnnotationTool by remember(document.stableKey) { mutableStateOf(PreviewAnnotationTool.VIEW) }
+    var selectedAnnotationColor by remember(document.stableKey) { mutableStateOf(AnnotationColor.AMBER) }
+    var defaultAnnotationVisibility by remember(document.stableKey) { mutableStateOf(AnnotationVisibility.PRIVATE) }
+    var annotationsVisible by remember(document.stableKey) { mutableStateOf(true) }
+    var selectedAnnotationIds by remember(document.stableKey) { mutableStateOf(emptySet<String>()) }
+    var confirmBatchDelete by remember(document.stableKey) { mutableStateOf(false) }
+    var pendingStickyCoords by remember(document.stableKey) { mutableStateOf<Pair<Double, Double>?>(null) }
+    var editingAnnotation by remember(document.stableKey) { mutableStateOf<DocumentAnnotation?>(null) }
+    var inspectingPartnerAnnotation by remember(document.stableKey) { mutableStateOf<DocumentAnnotation?>(null) }
+    var showAnnotationsList by remember(document.stableKey) { mutableStateOf(false) }
+
+    val validOwnAnnotationIds by remember(annotations, authorUid) {
+        derivedStateOf {
+            annotations
+                .filter { isOwnedByCurrentUser(it, authorUid) && it.id.isNotBlank() }
+                .map { it.id }
+                .toSet()
+        }
+    }
+    LaunchedEffect(validOwnAnnotationIds) {
+        if (selectedAnnotationIds.any { it !in validOwnAnnotationIds }) {
+            selectedAnnotationIds = selectedAnnotationIds.intersect(validOwnAnnotationIds)
+        }
+    }
 
     val fallbackErrorMsg = stringResource(R.string.doc_preview_error_fallback)
 
@@ -598,6 +640,150 @@ fun TenantDocumentPreviewSheet(
         canDeleteVaultDoc &&
         onDeleteVaultDocument != null
 
+    val annotationTarget = remember(document) { document.annotationTarget }
+    val canAnnotate = annotationTarget != null && onCreateAnnotation != null
+    val showAnnotationBar = annotationTarget != null && (canAnnotate || annotations.isNotEmpty())
+    val allowSharedVisibility = annotationTarget?.allowSharedVisibility ?: false
+    val effectiveDefaultVisibility = if (allowSharedVisibility) {
+        defaultAnnotationVisibility
+    } else {
+        AnnotationVisibility.PRIVATE
+    }
+
+    fun handleSelectAnnotationTool(next: PreviewAnnotationTool) {
+        activeAnnotationTool = next
+        if (next == PreviewAnnotationTool.SELECT) {
+            annotationsVisible = true
+        } else {
+            selectedAnnotationIds = emptySet()
+        }
+    }
+
+    fun handleToggleAnnotationsVisibility() {
+        val next = !annotationsVisible
+        annotationsVisible = next
+        if (!next) {
+            selectedAnnotationIds = emptySet()
+            if (activeAnnotationTool == PreviewAnnotationTool.SELECT) {
+                activeAnnotationTool = PreviewAnnotationTool.VIEW
+            }
+        }
+    }
+
+    fun handleToggleDefaultVisibility() {
+        if (!allowSharedVisibility) return
+        defaultAnnotationVisibility = if (defaultAnnotationVisibility == AnnotationVisibility.SHARED) {
+            AnnotationVisibility.PRIVATE
+        } else {
+            AnnotationVisibility.SHARED
+        }
+    }
+
+    fun handleToggleSelectAnnotation(annotationId: String) {
+        if (annotationId.isBlank()) return
+        val target = annotations.firstOrNull { it.id == annotationId } ?: return
+        if (!isOwnedByCurrentUser(target, authorUid)) return
+        selectedAnnotationIds = if (annotationId in selectedAnnotationIds) {
+            selectedAnnotationIds - annotationId
+        } else {
+            selectedAnnotationIds + annotationId
+        }
+    }
+
+    fun handleSelectAnnotationForInteraction(ann: DocumentAnnotation) {
+        if (isOwnedByCurrentUser(ann, authorUid)) {
+            editingAnnotation = ann
+        } else {
+            inspectingPartnerAnnotation = ann
+        }
+    }
+
+    fun handleBatchRecolor(color: AnnotationColor) {
+        val targets = annotations.filter {
+            isOwnedByCurrentUser(it, authorUid) && it.id.isNotBlank() && it.id in selectedAnnotationIds
+        }
+        if (targets.isEmpty()) return
+        selectedAnnotationColor = color
+        if (onBatchRecolorAnnotations != null) {
+            onBatchRecolorAnnotations(targets, color)
+        } else if (onUpdateAnnotation != null) {
+            val participants = annotationTarget?.sharedParticipantUids ?: emptyList()
+            targets.forEach {
+                onUpdateAnnotation(it, it.noteText, color, it.highlightedText, it.visibilityEnum(), participants)
+            }
+        }
+    }
+
+    fun handleBatchUpdateVisibility(targetVisibility: AnnotationVisibility) {
+        if (targetVisibility == AnnotationVisibility.SHARED && !allowSharedVisibility) return
+        val targets = annotations.filter {
+            isOwnedByCurrentUser(it, authorUid) && it.id.isNotBlank() && it.id in selectedAnnotationIds
+        }
+        if (targets.isEmpty()) return
+        val participants = annotationTarget?.sharedParticipantUids ?: emptyList()
+        defaultAnnotationVisibility = targetVisibility
+        if (onBatchUpdateAnnotationVisibility != null) {
+            onBatchUpdateAnnotationVisibility(targets, targetVisibility, participants)
+        } else if (onUpdateAnnotation != null) {
+            targets.forEach {
+                onUpdateAnnotation(it, it.noteText, it.colorEnum(), it.highlightedText, targetVisibility, participants)
+            }
+        }
+    }
+
+    fun handleBatchMove(moves: List<AnnotationPositionUpdate>) {
+        val ownMoves = moves.filter { isOwnedByCurrentUser(it.annotation, authorUid) }
+        if (ownMoves.isEmpty()) return
+        onBatchMoveAnnotations?.invoke(ownMoves)
+    }
+
+    fun handleConfirmBatchDelete() {
+        val targets = annotations.filter {
+            isOwnedByCurrentUser(it, authorUid) && it.id.isNotBlank() && it.id in selectedAnnotationIds
+        }
+        if (targets.isNotEmpty()) {
+            if (onBatchDeleteAnnotations != null) {
+                onBatchDeleteAnnotations(targets)
+            } else if (onDeleteAnnotation != null) {
+                targets.forEach { onDeleteAnnotation(it) }
+            }
+        }
+        selectedAnnotationIds = emptySet()
+        confirmBatchDelete = false
+    }
+
+    fun handleCreateHighlight(normX: Double, normY: Double, normWidth: Double, normHeight: Double) {
+        val target = annotationTarget ?: return
+        val creator = onCreateAnnotation ?: return
+        annotationsVisible = true
+        val chosenVisibility = effectiveDefaultVisibility
+        val base = DocumentAnnotation(
+            documentId = target.documentId,
+            documentSource = target.documentSource,
+            leaseId = target.leaseId,
+            orgId = target.orgId,
+            propertyId = target.propertyId,
+            unitId = target.unitId,
+            authorUid = authorUid,
+            authorName = authorName.ifBlank { authorRole.label },
+            authorRole = authorRole.name,
+            visibility = chosenVisibility.name,
+            type = AnnotationType.HIGHLIGHT.name,
+            color = selectedAnnotationColor.name,
+            pageIndex = safePageIndex,
+            normalizedX = normX,
+            normalizedY = normY,
+            normalizedWidth = normWidth,
+            normalizedHeight = normHeight,
+            noteText = ""
+        )
+        creator(
+            base.copy(
+                viewerUids = base.resolvedViewerUids(target.sharedParticipantUids, chosenVisibility)
+            )
+        )
+    }
+
     if (isFullscreen) {
         Dialog(
             onDismissRequest = { isFullscreen = false },
@@ -712,6 +898,46 @@ fun TenantDocumentPreviewSheet(
                         animatedZoom = animatedZoom,
                         panOffset = panOffset,
                         actionFeedback = actionFeedback,
+                        annotations = annotations,
+                        annotationsVisible = annotationsVisible,
+                        showAnnotationBar = showAnnotationBar,
+                        canAnnotate = canAnnotate,
+                        currentUserId = authorUid,
+                        defaultVisibility = effectiveDefaultVisibility,
+                        allowSharedVisibility = allowSharedVisibility,
+                        activeAnnotationTool = activeAnnotationTool,
+                        selectedAnnotationColor = selectedAnnotationColor,
+                        selectedAnnotationIds = selectedAnnotationIds,
+                        onSelectAnnotationTool = ::handleSelectAnnotationTool,
+                        onSelectAnnotationColor = { selectedAnnotationColor = it },
+                        onToggleDefaultVisibility = ::handleToggleDefaultVisibility,
+                        onToggleAnnotationsVisibility = ::handleToggleAnnotationsVisibility,
+                        onCreateHighlight = ::handleCreateHighlight,
+                        onRequestStickyNoteAt = { nx, ny -> pendingStickyCoords = nx to ny },
+                        onSelectAnnotation = ::handleSelectAnnotationForInteraction,
+                        onToggleSelectAnnotation = ::handleToggleSelectAnnotation,
+                        onSelectAnnotations = { ids -> selectedAnnotationIds = selectedAnnotationIds + ids },
+                        onClearPageSelection = {
+                            val pageIds = annotations.filter { it.pageIndex == safePageIndex }.map { it.id }.toSet()
+                            selectedAnnotationIds = selectedAnnotationIds - pageIds
+                        },
+                        onSelectAllOnPage = {
+                            val pageIds = annotations
+                                .filter {
+                                    it.pageIndex == safePageIndex &&
+                                        it.id.isNotBlank() &&
+                                        isOwnedByCurrentUser(it, authorUid)
+                                }
+                                .map { it.id }
+                                .toSet()
+                            selectedAnnotationIds = selectedAnnotationIds + pageIds
+                        },
+                        onClearAllSelection = { selectedAnnotationIds = emptySet() },
+                        onBatchMoveAnnotations = ::handleBatchMove,
+                        onBatchRecolorAnnotations = ::handleBatchRecolor,
+                        onBatchUpdateVisibility = ::handleBatchUpdateVisibility,
+                        onRequestBatchDelete = { confirmBatchDelete = true },
+                        onOpenAnnotationsList = { showAnnotationsList = true },
                         onDismissFeedback = { actionFeedback = null },
                         onOpenSaved = { uri, file ->
                             PdfDownloadHelper.openPdfDocument(context, uri, file)
@@ -770,6 +996,46 @@ fun TenantDocumentPreviewSheet(
                     animatedZoom = animatedZoom,
                     panOffset = panOffset,
                     actionFeedback = actionFeedback,
+                    annotations = annotations,
+                    annotationsVisible = annotationsVisible,
+                    showAnnotationBar = showAnnotationBar,
+                    canAnnotate = canAnnotate,
+                    currentUserId = authorUid,
+                    defaultVisibility = effectiveDefaultVisibility,
+                    allowSharedVisibility = allowSharedVisibility,
+                    activeAnnotationTool = activeAnnotationTool,
+                    selectedAnnotationColor = selectedAnnotationColor,
+                    selectedAnnotationIds = selectedAnnotationIds,
+                    onSelectAnnotationTool = ::handleSelectAnnotationTool,
+                    onSelectAnnotationColor = { selectedAnnotationColor = it },
+                    onToggleDefaultVisibility = ::handleToggleDefaultVisibility,
+                    onToggleAnnotationsVisibility = ::handleToggleAnnotationsVisibility,
+                    onCreateHighlight = ::handleCreateHighlight,
+                    onRequestStickyNoteAt = { nx, ny -> pendingStickyCoords = nx to ny },
+                    onSelectAnnotation = ::handleSelectAnnotationForInteraction,
+                    onToggleSelectAnnotation = ::handleToggleSelectAnnotation,
+                    onSelectAnnotations = { ids -> selectedAnnotationIds = selectedAnnotationIds + ids },
+                    onClearPageSelection = {
+                        val pageIds = annotations.filter { it.pageIndex == safePageIndex }.map { it.id }.toSet()
+                        selectedAnnotationIds = selectedAnnotationIds - pageIds
+                    },
+                    onSelectAllOnPage = {
+                        val pageIds = annotations
+                            .filter {
+                                it.pageIndex == safePageIndex &&
+                                    it.id.isNotBlank() &&
+                                    isOwnedByCurrentUser(it, authorUid)
+                            }
+                            .map { it.id }
+                            .toSet()
+                        selectedAnnotationIds = selectedAnnotationIds + pageIds
+                    },
+                    onClearAllSelection = { selectedAnnotationIds = emptySet() },
+                    onBatchMoveAnnotations = ::handleBatchMove,
+                    onBatchRecolorAnnotations = ::handleBatchRecolor,
+                    onBatchUpdateVisibility = ::handleBatchUpdateVisibility,
+                    onRequestBatchDelete = { confirmBatchDelete = true },
+                    onOpenAnnotationsList = { showAnnotationsList = true },
                     onDismissFeedback = { actionFeedback = null },
                     onOpenSaved = { uri, file ->
                         PdfDownloadHelper.openPdfDocument(context, uri, file)
@@ -823,6 +1089,164 @@ fun TenantDocumentPreviewSheet(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    pendingStickyCoords?.let { (nx, ny) ->
+        val target = annotationTarget
+        if (target != null && onCreateAnnotation != null) {
+            AnnotationEditorDialog(
+                isHighlight = false,
+                isEditingExisting = false,
+                initialNoteText = "",
+                initialHighlightedText = "",
+                initialColor = selectedAnnotationColor,
+                initialVisibility = effectiveDefaultVisibility,
+                allowSharedVisibility = target.allowSharedVisibility,
+                privateOnlyReason = target.privateOnlyReasonRes?.let { stringResource(it) },
+                shareToggleLabel = stringResource(sharePartnerLabelRes(authorRole)),
+                pageNumberOneBased = safePageIndex + 1,
+                onDismiss = { pendingStickyCoords = null },
+                onSave = { note, color, _, visibility ->
+                    val chosenVisibility = if (target.allowSharedVisibility) visibility else AnnotationVisibility.PRIVATE
+                    annotationsVisible = true
+                    defaultAnnotationVisibility = chosenVisibility
+                    val base = DocumentAnnotation(
+                        documentId = target.documentId,
+                        documentSource = target.documentSource,
+                        leaseId = target.leaseId,
+                        orgId = target.orgId,
+                        propertyId = target.propertyId,
+                        unitId = target.unitId,
+                        authorUid = authorUid,
+                        authorName = authorName.ifBlank { authorRole.label },
+                        authorRole = authorRole.name,
+                        visibility = chosenVisibility.name,
+                        type = AnnotationType.STICKY_NOTE.name,
+                        color = color.name,
+                        pageIndex = safePageIndex,
+                        normalizedX = nx,
+                        normalizedY = ny,
+                        normalizedWidth = DocumentAnnotation.DEFAULT_STICKY_SIZE,
+                        normalizedHeight = DocumentAnnotation.DEFAULT_STICKY_SIZE,
+                        noteText = note
+                    )
+                    onCreateAnnotation(
+                        base.copy(
+                            viewerUids = base.resolvedViewerUids(target.sharedParticipantUids, chosenVisibility)
+                        )
+                    )
+                    selectedAnnotationColor = color
+                    pendingStickyCoords = null
+                }
+            )
+        }
+    }
+
+    editingAnnotation?.let { existing ->
+        AnnotationEditorDialog(
+            isHighlight = existing.typeEnum() == AnnotationType.HIGHLIGHT,
+            isEditingExisting = true,
+            initialNoteText = existing.noteText,
+            initialHighlightedText = existing.highlightedText.orEmpty(),
+            initialColor = existing.colorEnum(),
+            initialVisibility = existing.visibilityEnum(),
+            allowSharedVisibility = allowSharedVisibility,
+            privateOnlyReason = annotationTarget?.privateOnlyReasonRes?.let { stringResource(it) },
+            shareToggleLabel = stringResource(sharePartnerLabelRes(authorRole)),
+            pageNumberOneBased = existing.pageIndex + 1,
+            onDismiss = { editingAnnotation = null },
+            onSave = { note, color, excerpt, visibility ->
+                val chosenVisibility = if (allowSharedVisibility) visibility else AnnotationVisibility.PRIVATE
+                onUpdateAnnotation?.invoke(
+                    existing,
+                    note,
+                    color,
+                    excerpt,
+                    chosenVisibility,
+                    annotationTarget?.sharedParticipantUids ?: emptyList()
+                )
+                editingAnnotation = null
+            },
+            onDelete = if (onDeleteAnnotation != null) {
+                {
+                    onDeleteAnnotation(existing)
+                    editingAnnotation = null
+                }
+            } else {
+                null
+            }
+        )
+    }
+
+    inspectingPartnerAnnotation?.let { partnerAnn ->
+        PartnerSharedAnnotationDialog(
+            annotation = partnerAnn,
+            onDismiss = { inspectingPartnerAnnotation = null }
+        )
+    }
+
+    if (showAnnotationsList) {
+        DocumentAnnotationsListDialog(
+            annotations = annotations,
+            currentPageIndex = safePageIndex,
+            canAnnotate = canAnnotate,
+            currentUserId = authorUid,
+            allowSharedVisibility = allowSharedVisibility,
+            selectedAnnotationIds = selectedAnnotationIds,
+            onToggleSelectAnnotation = ::handleToggleSelectAnnotation,
+            onSelectAllAnnotations = {
+                selectedAnnotationIds = annotations
+                    .filter { isOwnedByCurrentUser(it, authorUid) && it.id.isNotBlank() }
+                    .map { it.id }
+                    .toSet()
+            },
+            onClearSelection = { selectedAnnotationIds = emptySet() },
+            onBatchRecolor = ::handleBatchRecolor,
+            onBatchUpdateVisibility = ::handleBatchUpdateVisibility,
+            onBatchDelete = { confirmBatchDelete = true },
+            onJumpToPage = ::selectPage,
+            onEditAnnotation = { ann -> handleSelectAnnotationForInteraction(ann) },
+            onDeleteAnnotation = { ann ->
+                if (isOwnedByCurrentUser(ann, authorUid)) {
+                    onDeleteAnnotation?.invoke(ann)
+                }
+            },
+            onQuickAddStickyNote = { pendingStickyCoords = 0.5 to 0.35 },
+            onDismiss = { showAnnotationsList = false }
+        )
+    }
+
+    if (confirmBatchDelete && selectedAnnotationIds.isNotEmpty()) {
+        val count = annotations.count {
+            isOwnedByCurrentUser(it, authorUid) && it.id.isNotBlank() && it.id in selectedAnnotationIds
+        }
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text(stringResource(R.string.doc_annot_batch_delete_title, count)) },
+            text = { Text(stringResource(R.string.doc_annot_batch_delete_body)) },
+            confirmButton = {
+                Button(
+                    onClick = ::handleConfirmBatchDelete,
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusError),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("doc_preview_confirm_batch_delete_button")
+                ) {
+                    Text(stringResource(R.string.doc_annot_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmBatchDelete = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("doc_preview_cancel_batch_delete_button")
+                ) {
+                    Text(stringResource(R.string.doc_annot_cancel))
+                }
+            },
+            modifier = Modifier.testTag("doc_preview_batch_delete_dialog")
         )
     }
 }
@@ -963,6 +1387,33 @@ private fun DocumentPreviewBody(
     animatedZoom: Float,
     panOffset: Offset,
     actionFeedback: PreviewActionFeedback?,
+    annotations: List<DocumentAnnotation>,
+    annotationsVisible: Boolean,
+    showAnnotationBar: Boolean,
+    canAnnotate: Boolean,
+    currentUserId: String,
+    defaultVisibility: AnnotationVisibility,
+    allowSharedVisibility: Boolean,
+    activeAnnotationTool: PreviewAnnotationTool,
+    selectedAnnotationColor: AnnotationColor,
+    selectedAnnotationIds: Set<String>,
+    onSelectAnnotationTool: (PreviewAnnotationTool) -> Unit,
+    onSelectAnnotationColor: (AnnotationColor) -> Unit,
+    onToggleDefaultVisibility: () -> Unit,
+    onToggleAnnotationsVisibility: () -> Unit,
+    onCreateHighlight: (Double, Double, Double, Double) -> Unit,
+    onRequestStickyNoteAt: (Double, Double) -> Unit,
+    onSelectAnnotation: (DocumentAnnotation) -> Unit,
+    onToggleSelectAnnotation: (String) -> Unit,
+    onSelectAnnotations: (Set<String>) -> Unit,
+    onClearPageSelection: () -> Unit,
+    onSelectAllOnPage: () -> Unit,
+    onClearAllSelection: () -> Unit,
+    onBatchMoveAnnotations: (List<AnnotationPositionUpdate>) -> Unit,
+    onBatchRecolorAnnotations: (AnnotationColor) -> Unit,
+    onBatchUpdateVisibility: (AnnotationVisibility) -> Unit,
+    onRequestBatchDelete: () -> Unit,
+    onOpenAnnotationsList: () -> Unit,
     onDismissFeedback: () -> Unit,
     onOpenSaved: (Uri?, File) -> Unit,
     onRetry: () -> Unit,
@@ -973,6 +1424,9 @@ private fun DocumentPreviewBody(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
+    val pageAnnotations by remember(annotations, currentPageIndex) {
+        derivedStateOf { annotations.filter { it.pageIndex == currentPageIndex } }
+    }
     Column(modifier = modifier) {
         if (document.metadataPills.isNotEmpty()) {
             FlowRow(
@@ -1151,7 +1605,7 @@ private fun DocumentPreviewBody(
                                 }
                             )
                         }
-                        .pointerInput(document.stableKey, currentPageIndex) {
+                        .pointerInput(document.stableKey, currentPageIndex, activeAnnotationTool) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
                                 do {
@@ -1165,7 +1619,11 @@ private fun DocumentPreviewBody(
                                         event.changes.forEach { change ->
                                             if (change.positionChanged()) change.consume()
                                         }
-                                    } else if (pressedCount == 1 && targetZoom > 1.02f) {
+                                    } else if (
+                                        pressedCount == 1 &&
+                                        targetZoom > 1.02f &&
+                                        activeAnnotationTool == PreviewAnnotationTool.VIEW
+                                    ) {
                                         val panDelta = event.calculatePan()
                                         if (panDelta != Offset.Zero) {
                                             onZoomChange(targetZoom, clampPan(panOffset + panDelta, targetZoom))
@@ -1220,6 +1678,26 @@ private fun DocumentPreviewBody(
                                     )
                                 }
                             }
+                            if (document.supportsAnnotations) {
+                                DocumentAnnotationPageOverlay(
+                                    documentKey = document.stableKey,
+                                    currentPageIndex = currentPageIndex,
+                                    pageAnnotations = pageAnnotations,
+                                    annotationsVisible = annotationsVisible,
+                                    activeTool = activeAnnotationTool,
+                                    selectedColor = selectedAnnotationColor,
+                                    selectedAnnotationIds = selectedAnnotationIds,
+                                    canAnnotate = canAnnotate,
+                                    currentUserId = currentUserId,
+                                    onCreateHighlight = onCreateHighlight,
+                                    onRequestStickyNoteAt = onRequestStickyNoteAt,
+                                    onSelectAnnotation = onSelectAnnotation,
+                                    onToggleSelectAnnotation = onToggleSelectAnnotation,
+                                    onSelectAnnotations = onSelectAnnotations,
+                                    onClearPageSelection = onClearPageSelection,
+                                    onBatchMoveAnnotations = onBatchMoveAnnotations
+                                )
+                            }
                         }
                     }
 
@@ -1237,6 +1715,38 @@ private fun DocumentPreviewBody(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    if (showAnnotationBar) {
+                        val hasUnselectedOnPage = pageAnnotations.any {
+                            isOwnedByCurrentUser(it, currentUserId) &&
+                                it.id.isNotBlank() &&
+                                it.id !in selectedAnnotationIds
+                        }
+                        FloatingBottomAnnotationToolbar(
+                            activeTool = activeAnnotationTool,
+                            selectedColor = selectedAnnotationColor,
+                            annotationsVisible = annotationsVisible,
+                            totalAnnotationsCount = annotations.size,
+                            selectedCount = selectedAnnotationIds.size,
+                            canSelectPageAll = hasUnselectedOnPage,
+                            canAnnotate = canAnnotate,
+                            defaultVisibility = defaultVisibility,
+                            allowSharedVisibility = allowSharedVisibility,
+                            onToggleDefaultVisibility = onToggleDefaultVisibility,
+                            onBatchUpdateVisibility = onBatchUpdateVisibility,
+                            onSelectTool = onSelectAnnotationTool,
+                            onSelectColor = onSelectAnnotationColor,
+                            onBatchRecolor = onBatchRecolorAnnotations,
+                            onBatchDelete = onRequestBatchDelete,
+                            onSelectAllOnPage = onSelectAllOnPage,
+                            onClearSelection = onClearAllSelection,
+                            onToggleAnnotationsVisibility = onToggleAnnotationsVisibility,
+                            onOpenAnnotationsList = onOpenAnnotationsList,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
                         )
                     }
                 }

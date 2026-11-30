@@ -726,6 +726,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "propertyId", "propertyName", "unitId", "unitNumber", "ownerUid", "managerUids", "authorizedUids", "documentType", "title", "filterMode", "pageImageRefs", "aiExtracted", "tenantVisible", "uploadedByUid", "uploadedByName", "uploadedByRole", "createdAt", "updatedAt"]
+    },
+    "DocumentAnnotation": {
+      "title": "DocumentAnnotation",
+      "description": "Landlord, manager, or tenant highlight or sticky note annotation pinned to normalized page coordinates on shared or private vault documents.",
+      "type": "object",
+      "properties": {
+        "documentId": { "type": "string" },
+        "documentSource": { "type": "string", "enum": ["LEASE", "SCANNED_DOCUMENT", "PAYMENT_RECEIPT", "PAYMENT", "INVOICE", "ANNOUNCEMENT"] },
+        "leaseId": { "type": "string" },
+        "orgId": { "type": "string" },
+        "propertyId": { "type": "string" },
+        "unitId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorRole": { "type": "string", "enum": ["TENANT", "LANDLORD", "PROPERTY_MANAGER", "ADMIN"] },
+        "visibility": { "type": "string", "enum": ["PRIVATE", "SHARED"] },
+        "viewerUids": { "type": "array", "items": { "type": "string" } },
+        "type": { "type": "string", "enum": ["HIGHLIGHT", "STICKY_NOTE"] },
+        "color": { "type": "string", "enum": ["AMBER", "COBALT", "EMERALD", "ROSE"] },
+        "pageIndex": { "type": "integer" },
+        "normalizedX": { "type": "number" },
+        "normalizedY": { "type": "number" },
+        "normalizedWidth": { "type": "number" },
+        "normalizedHeight": { "type": "number" },
+        "noteText": { "type": "string" },
+        "highlightedText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentId", "documentSource", "leaseId", "orgId", "propertyId", "unitId", "authorUid", "authorName", "authorRole", "visibility", "viewerUids", "type", "color", "pageIndex", "normalizedX", "normalizedY", "normalizedWidth", "normalizedHeight", "noteText", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -832,6 +862,10 @@
     "/scanned_documents/{docId}": {
       "schema": { "$ref": "#/entities/ScannedDocument" },
       "description": "Unit and tenant-linked scanned lease agreements, payment receipts, expense vouchers, and ID documents."
+    },
+    "/document_annotations/{annId}": {
+      "schema": { "$ref": "#/entities/DocumentAnnotation" },
+      "description": "Tenant highlights and sticky notes associated with specific vault and tenancy documents."
     }
   }
 }

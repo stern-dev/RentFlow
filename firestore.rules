@@ -1957,6 +1957,223 @@ service cloud.firestore {
              );
     }
 
+    function isValidDocumentAnnotation(data) {
+      let d = data;
+      return isBoundedString(d.documentId, 1, 128) &&
+             d.documentSource in ['LEASE', 'SCANNED_DOCUMENT', 'PAYMENT_RECEIPT', 'PAYMENT', 'INVOICE', 'ANNOUNCEMENT'] &&
+             d.leaseId is string && d.leaseId.size() <= 128 &&
+             isBoundedString(d.orgId, 1, 128) &&
+             isBoundedString(d.propertyId, 1, 128) &&
+             d.unitId is string && d.unitId.size() <= 128 &&
+             isBoundedString(d.authorUid, 1, 128) &&
+             isBoundedString(d.authorName, 1, 100) &&
+             (!('authorRole' in d) || d.authorRole in ['TENANT', 'LANDLORD', 'PROPERTY_MANAGER', 'ADMIN']) &&
+             (!('visibility' in d) || d.visibility in ['PRIVATE', 'SHARED']) &&
+             (!('viewerUids' in d) || (d.viewerUids is list && d.viewerUids.size() >= 1 && d.viewerUids.size() <= 20)) &&
+             d.type in ['HIGHLIGHT', 'STICKY_NOTE'] &&
+             d.color in ['AMBER', 'COBALT', 'EMERALD', 'ROSE'] &&
+             d.pageIndex is int && d.pageIndex >= 0 && d.pageIndex <= 50 &&
+             (d.normalizedX is float || d.normalizedX is int) && d.normalizedX >= 0.0 && d.normalizedX <= 1.0 &&
+             (d.normalizedY is float || d.normalizedY is int) && d.normalizedY >= 0.0 && d.normalizedY <= 1.0 &&
+             (d.normalizedWidth is float || d.normalizedWidth is int) && d.normalizedWidth >= 0.01 && d.normalizedWidth <= 1.0 &&
+             (d.normalizedHeight is float || d.normalizedHeight is int) && d.normalizedHeight >= 0.01 && d.normalizedHeight <= 1.0 &&
+             d.noteText is string && d.noteText.size() <= 500 &&
+             (d.type == 'HIGHLIGHT' || d.noteText.size() >= 1) &&
+             isOptionalString(d, 'highlightedText', 300) &&
+             isValidTimestamp(d.createdAt) &&
+             isValidTimestamp(d.updatedAt);
+    }
+
+    function annotationViewerUidsMatch(d, uid, allowedSharedUids, allowShared) {
+      let vis = d.get('visibility', 'PRIVATE');
+      return (vis == 'PRIVATE' && d.get('viewerUids', [uid]) == [uid]) ||
+             (vis == 'SHARED' &&
+              allowShared == true &&
+              'viewerUids' in d &&
+              d.viewerUids is list &&
+              d.viewerUids.size() >= 1 &&
+              d.viewerUids.size() <= 20 &&
+              uid in d.viewerUids &&
+              d.viewerUids.hasOnly(allowedSharedUids));
+    }
+
+    function annotationLeaseDataOk(d, uid, data) {
+      let role = d.get('authorRole', 'TENANT');
+      let roleOk = isAdmin() ||
+        (role == 'TENANT' && data.tenantUid == uid) ||
+        (role in ['LANDLORD', 'PROPERTY_MANAGER'] && uid in data.authorizedUids);
+      return data.orgId == d.orgId &&
+             data.propertyId == d.propertyId &&
+             data.unitId == d.unitId &&
+             roleOk &&
+             annotationViewerUidsMatch(d, uid, data.authorizedUids.concat([data.tenantUid]), true);
+    }
+
+    function annotationMatchesLeaseParent(d, uid) {
+      let p = /databases/$(database)/documents/leases/$(d.documentId);
+      return d.documentSource == 'LEASE' &&
+             d.unitId.size() >= 1 &&
+             d.leaseId == d.documentId &&
+             exists(p) &&
+             annotationLeaseDataOk(d, uid, get(p).data);
+    }
+
+    function annotationScannedDataOk(d, uid, data) {
+      let role = d.get('authorRole', 'TENANT');
+      let tUid = data.get('tenantUid', '');
+      let allowed = tUid != '' ? data.authorizedUids.concat([tUid]) : data.authorizedUids;
+      let roleOk = isAdmin() ||
+        (role == 'TENANT' && data.tenantVisible == true && (tUid == uid || data.uploadedByUid == uid)) ||
+        (role in ['LANDLORD', 'PROPERTY_MANAGER'] && uid in data.authorizedUids);
+      return data.orgId == d.orgId &&
+             data.propertyId == d.propertyId &&
+             data.unitId == d.unitId &&
+             (d.leaseId == '' || d.leaseId == data.get('leaseId', '')) &&
+             roleOk &&
+             annotationViewerUidsMatch(d, uid, allowed, data.tenantVisible == true);
+    }
+
+    function annotationMatchesScannedParent(d, uid) {
+      let p = /databases/$(database)/documents/scanned_documents/$(d.documentId);
+      return d.documentSource == 'SCANNED_DOCUMENT' &&
+             d.unitId.size() >= 1 &&
+             exists(p) &&
+             annotationScannedDataOk(d, uid, get(p).data);
+    }
+
+    function annotationInvoiceDataOk(d, uid, data) {
+      let role = d.get('authorRole', 'TENANT');
+      let notDraft = data.status != 'DRAFT';
+      let roleOk = isAdmin() ||
+        (role == 'TENANT' && data.tenantUid == uid && notDraft) ||
+        (role in ['LANDLORD', 'PROPERTY_MANAGER'] && uid in data.authorizedUids);
+      return data.orgId == d.orgId &&
+             data.propertyId == d.propertyId &&
+             data.unitId == d.unitId &&
+             (d.leaseId == '' || d.leaseId == data.leaseId) &&
+             roleOk &&
+             annotationViewerUidsMatch(d, uid, data.authorizedUids.concat([data.tenantUid]), notDraft);
+    }
+
+    function annotationMatchesInvoiceParent(d, uid) {
+      let p = /databases/$(database)/documents/invoices/$(d.documentId);
+      return d.documentSource in ['INVOICE', 'PAYMENT_RECEIPT'] &&
+             d.unitId.size() >= 1 &&
+             exists(p) &&
+             annotationInvoiceDataOk(d, uid, get(p).data);
+    }
+
+    function annotationPaymentDataOk(d, uid, data) {
+      let role = d.get('authorRole', 'TENANT');
+      let roleOk = isAdmin() ||
+        (role == 'TENANT' && data.tenantUid == uid) ||
+        (role in ['LANDLORD', 'PROPERTY_MANAGER'] && uid in data.authorizedUids);
+      return data.orgId == d.orgId &&
+             data.propertyId == d.propertyId &&
+             data.unitId == d.unitId &&
+             (d.leaseId == '' || d.leaseId == data.leaseId) &&
+             roleOk &&
+             annotationViewerUidsMatch(d, uid, data.authorizedUids.concat([data.tenantUid]), true);
+    }
+
+    function annotationMatchesPaymentParent(d, uid) {
+      let p = /databases/$(database)/documents/payments/$(d.documentId);
+      return d.documentSource == 'PAYMENT' &&
+             d.unitId.size() >= 1 &&
+             exists(p) &&
+             annotationPaymentDataOk(d, uid, get(p).data);
+    }
+
+    function annotationAnnouncementDataOk(d, uid, data) {
+      let role = d.get('authorRole', 'TENANT');
+      let roleOk = isAdmin() ||
+        (role == 'TENANT' && uid in data.targetUids) ||
+        (role in ['LANDLORD', 'PROPERTY_MANAGER'] && uid in data.authorizedUids);
+      return data.orgId == d.orgId &&
+             data.propertyId == d.propertyId &&
+             roleOk &&
+             annotationViewerUidsMatch(d, uid, data.authorizedUids.concat(data.targetUids), true);
+    }
+
+    function annotationMatchesAnnouncementParent(d, uid) {
+      let p = /databases/$(database)/documents/announcements/$(d.documentId);
+      return d.documentSource == 'ANNOUNCEMENT' &&
+             d.unitId == '' &&
+             d.leaseId == '' &&
+             exists(p) &&
+             annotationAnnouncementDataOk(d, uid, get(p).data);
+    }
+
+    function annotationMatchesAnyParent(d, uid) {
+      return annotationMatchesLeaseParent(d, uid) ||
+             annotationMatchesScannedParent(d, uid) ||
+             annotationMatchesInvoiceParent(d, uid) ||
+             annotationMatchesPaymentParent(d, uid) ||
+             annotationMatchesAnnouncementParent(d, uid);
+    }
+
+    function annotationAuthorAccountOk(d, u) {
+      return isAdmin() ||
+             (
+               isVerifiedEmail() &&
+               isActiveUserDoc(u) &&
+               (
+                 (d.authorRole == 'TENANT' && 'TENANT' in u.roles) ||
+                 (d.authorRole in ['LANDLORD', 'PROPERTY_MANAGER'] &&
+                  d.authorRole in u.roles &&
+                  isActiveOrgMember(d.orgId))
+               )
+             );
+    }
+
+    function canCreateDocumentAnnotation(annId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      return isValidId(annId) &&
+             isValidDocumentAnnotation(d) &&
+             d.authorUid == uid &&
+             d.keys().hasAll(['documentId', 'documentSource', 'leaseId', 'orgId', 'propertyId', 'unitId', 'authorUid', 'authorName', 'authorRole', 'visibility', 'viewerUids', 'type', 'color', 'pageIndex', 'normalizedX', 'normalizedY', 'normalizedWidth', 'normalizedHeight', 'noteText', 'createdAt', 'updatedAt']) &&
+             d.keys().hasOnly(['documentId', 'documentSource', 'leaseId', 'orgId', 'propertyId', 'unitId', 'authorUid', 'authorName', 'authorRole', 'visibility', 'viewerUids', 'type', 'color', 'pageIndex', 'normalizedX', 'normalizedY', 'normalizedWidth', 'normalizedHeight', 'noteText', 'highlightedText', 'createdAt', 'updatedAt']) &&
+             orgActive(d.orgId) &&
+             annotationAuthorAccountOk(d, u) &&
+             annotationMatchesAnyParent(d, uid);
+    }
+
+    function canUpdateDocumentAnnotation(annId) {
+      let d = request.resource.data;
+      let e = resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let changed = d.diff(e).affectedKeys();
+      let visibilityOk = !changed.hasAny(['visibility', 'viewerUids']) ||
+        ('visibility' in d && 'viewerUids' in d && orgActive(d.orgId) && annotationMatchesAnyParent(d, uid));
+      return isSignedIn() &&
+             isValidId(annId) &&
+             isValidDocumentAnnotation(d) &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 e.authorUid == uid &&
+                 d.documentId == e.documentId &&
+                 d.documentSource == e.documentSource &&
+                 d.leaseId == e.leaseId &&
+                 d.orgId == e.orgId &&
+                 d.propertyId == e.propertyId &&
+                 d.unitId == e.unitId &&
+                 d.authorUid == e.authorUid &&
+                 d.get('authorRole', 'TENANT') == e.get('authorRole', 'TENANT') &&
+                 d.type == e.type &&
+                 d.pageIndex == e.pageIndex &&
+                 d.createdAt == e.createdAt &&
+                 changed.hasOnly(['color', 'normalizedX', 'normalizedY', 'normalizedWidth', 'normalizedHeight', 'noteText', 'highlightedText', 'visibility', 'viewerUids', 'updatedAt']) &&
+                 visibilityOk
+               )
+             );
+    }
+
     // 5. Collection Rules
     match /admins/{userId} {
       allow get, list: if isAdmin();
@@ -2673,6 +2890,31 @@ service cloud.firestore {
           resource.data.uploadedByUid == request.auth.uid &&
           resource.data.get('tenantUid', '') == request.auth.uid
         )
+      );
+    }
+
+    match /document_annotations/{annId} {
+      allow get: if isSignedIn() && isValidId(annId) && (
+        (isActiveAccount() && (
+          resource.data.authorUid == request.auth.uid ||
+          (resource.data.get('visibility', 'PRIVATE') == 'SHARED' &&
+           request.auth.uid in resource.data.get('viewerUids', []))
+        )) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        (isVerifiedEmail() && (
+          resource.data.authorUid == request.auth.uid ||
+          (resource.data.get('visibility', 'PRIVATE') == 'SHARED' &&
+           request.auth.uid in resource.data.get('viewerUids', []))
+        )) ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && canCreateDocumentAnnotation(annId);
+      allow update: if canUpdateDocumentAnnotation(annId);
+      allow delete: if isSignedIn() && isValidId(annId) && (
+        isAdmin() ||
+        (isVerifiedEmail() && isActiveAccount() && resource.data.authorUid == request.auth.uid)
       );
     }
   }

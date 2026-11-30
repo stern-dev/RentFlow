@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiAssistantRepository
 import com.example.data.ai.ScanOcrUiState
+import com.example.data.repository.AnnotationPositionUpdate
+import com.example.data.repository.DocumentAnnotationRepository
 import com.example.data.repository.DocumentScannerRepository
 import com.example.data.repository.FinanceRepository
 import com.example.data.repository.HandoverRepository
@@ -19,8 +21,12 @@ import com.example.domain.finance.TenantPaymentTrendsSummary
 import com.example.domain.location.BuildingLocationResolver
 import com.example.domain.location.ResolvedBuildingLocation
 import com.example.domain.model.Announcement
+import com.example.domain.model.AnnotationColor
+import com.example.domain.model.AnnotationType
+import com.example.domain.model.AnnotationVisibility
 import com.example.domain.model.DepositSettlement
 import com.example.domain.model.DigitalSignature
+import com.example.domain.model.DocumentAnnotation
 import com.example.domain.model.DocumentType
 import com.example.domain.model.Invoice
 import com.example.domain.model.InvoiceStatus
@@ -63,7 +69,8 @@ class TenantViewModel(
     private val conditionChecklistRepo: MoveInChecklistRepository? = null,
     private val documentRepo: DocumentScannerRepository? = null,
     private val aiRepo: AiAssistantRepository = AiAssistantRepository(),
-    private val paymentReceiptRepo: PaymentReceiptRepository? = null
+    private val paymentReceiptRepo: PaymentReceiptRepository? = null,
+    private val annotationRepo: DocumentAnnotationRepository? = null
 ) : ViewModel() {
 
     val leases: StateFlow<UiState<List<Lease>>> = propertyRepo.observeMyLeases(currentUserId)
@@ -115,6 +122,25 @@ class TenantViewModel(
     val scannedDocuments: StateFlow<UiState<List<ScannedDocument>>> = (documentRepo?.observeDocumentsForTenant(currentUserId) ?: flowOf(emptyList()))
         .asUiState("TenantVM", "Failed to load unit documents")
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    private val _activeAnnotatedDocumentId = MutableStateFlow<String?>(null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeDocumentAnnotations: StateFlow<UiState<List<DocumentAnnotation>>> =
+        _activeAnnotatedDocumentId
+            .flatMapLatest { docId ->
+                if (docId.isNullOrBlank() || annotationRepo == null) {
+                    flowOf(emptyList())
+                } else {
+                    annotationRepo.observeAnnotationsForDocument(docId, currentUserId)
+                }
+            }
+            .asUiState("TenantVM", "Failed to load lease annotations")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Success(emptyList()))
+
+    fun setActiveAnnotatedDocument(documentId: String?) {
+        _activeAnnotatedDocumentId.value = documentId?.trim()?.takeIf { it.isNotBlank() }
+    }
 
     val linkedLeases: StateFlow<List<Lease>> = leases
         .map { leaseState ->
@@ -627,6 +653,183 @@ class TenantViewModel(
                 },
                 onFailure = {
                     _feedback.value = it.localizedMessage ?: "Failed to delete document"
+                }
+            )
+        }
+    }
+
+    fun createDocumentAnnotation(
+        annotation: DocumentAnnotation,
+        onSuccess: (String) -> Unit = {}
+    ) {
+        val repo = annotationRepo ?: run {
+            _feedback.value = "Annotation storage unavailable"
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.createAnnotation(annotation)
+            _busy.value = false
+            res.fold(
+                onSuccess = { id ->
+                    _feedback.value = if (annotation.typeEnum() == AnnotationType.HIGHLIGHT) {
+                        "Highlight saved to lease"
+                    } else {
+                        "Sticky note pinned to lease"
+                    }
+                    onSuccess(id)
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to save annotation"
+                }
+            )
+        }
+    }
+
+    fun updateDocumentAnnotation(
+        existing: DocumentAnnotation,
+        noteText: String,
+        color: AnnotationColor,
+        highlightedText: String? = existing.highlightedText,
+        visibility: AnnotationVisibility? = null,
+        sharedParticipantUids: List<String> = emptyList(),
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = annotationRepo ?: return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.updateAnnotation(
+                existing = existing,
+                noteText = noteText,
+                color = color,
+                highlightedText = highlightedText,
+                visibility = visibility,
+                sharedParticipantUids = sharedParticipantUids
+            )
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _feedback.value = "Annotation updated"
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to update annotation"
+                }
+            )
+        }
+    }
+
+    fun deleteDocumentAnnotation(
+        annotationId: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = annotationRepo ?: return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.deleteAnnotation(annotationId)
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _feedback.value = "Annotation removed"
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to delete annotation"
+                }
+            )
+        }
+    }
+
+    fun batchMoveDocumentAnnotations(
+        moves: List<AnnotationPositionUpdate>,
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = annotationRepo ?: return
+        if (moves.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.batchMoveAnnotations(moves)
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _feedback.value = "Moved ${moves.size} annotation(s)"
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to move selected annotations"
+                }
+            )
+        }
+    }
+
+    fun batchRecolorDocumentAnnotations(
+        annotations: List<DocumentAnnotation>,
+        color: AnnotationColor,
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = annotationRepo ?: return
+        if (annotations.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.batchUpdateAnnotationColor(annotations, color)
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _feedback.value = "Updated color for ${annotations.size} annotation(s)"
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to update annotation colors"
+                }
+            )
+        }
+    }
+
+    fun batchUpdateDocumentAnnotationVisibility(
+        annotations: List<DocumentAnnotation>,
+        visibility: AnnotationVisibility,
+        sharedParticipantUids: List<String>,
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = annotationRepo ?: return
+        if (annotations.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.batchUpdateAnnotationVisibility(annotations, visibility, sharedParticipantUids)
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _feedback.value = if (visibility == AnnotationVisibility.SHARED) {
+                        "Shared ${annotations.size} annotation(s)"
+                    } else {
+                        "Made ${annotations.size} annotation(s) private"
+                    }
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to update annotation sharing"
+                }
+            )
+        }
+    }
+
+    fun batchDeleteDocumentAnnotations(
+        annotationIds: List<String>,
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = annotationRepo ?: return
+        if (annotationIds.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repo.batchDeleteAnnotations(annotationIds)
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _feedback.value = "Removed ${annotationIds.size} annotation(s)"
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to delete selected annotations"
                 }
             )
         }

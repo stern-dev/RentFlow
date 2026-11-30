@@ -891,6 +891,14 @@ fun LandlordPortfolioScreen(
             if (filterUnitId.isNullOrBlank()) scannedDocuments
             else scannedDocuments.filter { it.unitId == filterUnitId }
         }
+        val filteredLeases = remember(leases, filterUnitId) {
+            if (filterUnitId.isNullOrBlank()) leases
+            else leases.filter { it.unitId == filterUnitId }
+        }
+        val filteredInvoices = remember(invoices, filterUnitId) {
+            if (filterUnitId.isNullOrBlank()) invoices
+            else invoices.filter { it.unitId == filterUnitId }
+        }
         val targetUnit = remember(units, filterUnitId) {
             filterUnitId?.let { id -> units.firstOrNull { it.id == id } } ?: units.firstOrNull()
         }
@@ -917,7 +925,9 @@ fun LandlordPortfolioScreen(
             onDeleteDocument = { doc ->
                 viewModel.deleteScannedDocument(doc.id)
             },
-            onDismiss = { vaultTarget = null }
+            onDismiss = { vaultTarget = null },
+            leases = filteredLeases,
+            invoices = filteredInvoices
         )
     }
 
