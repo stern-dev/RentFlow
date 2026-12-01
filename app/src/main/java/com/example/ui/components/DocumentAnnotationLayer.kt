@@ -257,6 +257,7 @@ internal fun UserRole.shortBadgeLabel(): String = when (this) {
     UserRole.PROPERTY_MANAGER -> "Manager"
     UserRole.ADMIN -> "Admin"
     UserRole.TENANT -> "Tenant"
+    UserRole.MAINTENANCE_STAFF -> "Staff"
 }
 
 internal fun UserRole.shortBadgeCode(): String = when (this) {
@@ -264,11 +265,12 @@ internal fun UserRole.shortBadgeCode(): String = when (this) {
     UserRole.PROPERTY_MANAGER -> "M"
     UserRole.ADMIN -> "A"
     UserRole.TENANT -> "T"
+    UserRole.MAINTENANCE_STAFF -> "S"
 }
 
 internal fun sharePartnerLabelRes(authorRole: UserRole): Int = when (authorRole) {
     UserRole.LANDLORD, UserRole.PROPERTY_MANAGER, UserRole.ADMIN -> R.string.doc_annot_share_with_tenant
-    UserRole.TENANT -> R.string.doc_annot_share_with_landlord
+    UserRole.TENANT, UserRole.MAINTENANCE_STAFF -> R.string.doc_annot_share_with_landlord
 }
 
 val TenantPreviewDocument.annotationTarget: DocumentAnnotationTarget?

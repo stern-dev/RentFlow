@@ -39,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -56,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.security.PrivacyRedaction
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.MpesaReceiptMatchEvaluation
 import com.example.domain.finance.MpesaSmsParser
@@ -64,10 +64,15 @@ import com.example.domain.model.Lease
 import com.example.domain.model.LeaseStatus
 import com.example.domain.model.MpesaReceipt
 import com.example.domain.model.MpesaReceiptStatus
+import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.PillTone
+import com.example.ui.components.RentFlowFrostedTabRow
+import com.example.ui.components.SensitiveScreenScopeEffect
 import com.example.ui.components.StatusPill
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusErrorBg
 import com.example.ui.theme.StatusSuccess
@@ -85,8 +90,9 @@ fun MpesaAutoCaptureSettingsCard(
 ) {
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("mpesa_autocapture_settings_card")
@@ -168,6 +174,7 @@ fun MpesaReconcileScreen(
     onReopenReceipt: (MpesaReceipt) -> Unit,
     onBack: () -> Unit
 ) {
+    SensitiveScreenScopeEffect()
     BackHandler { onBack() }
 
     val readyQueue = remember(evaluations) {
@@ -233,7 +240,7 @@ fun MpesaReconcileScreen(
             }
         }
 
-        SecondaryTabRow(selectedTabIndex = selectedTab) {
+        RentFlowFrostedTabRow(selectedTabIndex = selectedTab) {
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
@@ -277,7 +284,8 @@ fun MpesaReconcileScreen(
                                 message = "Incoming Safaricom M-Pesa confirmations that match pending tenant submissions appear here for 1-tap verification.",
                                 ctaLabel = "Paste M-Pesa SMS",
                                 onCtaClick = { showPasteDialog = true },
-                                showIllustration = false
+                                showIllustration = false,
+                                art = EmptyStateArt.PAYMENTS
                             )
                         }
                     } else {
@@ -444,8 +452,9 @@ private fun ReadyMatchReceiptCard(
 
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("ready_receipt_card_${receipt.id}")
@@ -466,7 +475,7 @@ private fun ReadyMatchReceiptCard(
                     )
                     val party = listOfNotNull(
                         receipt.counterpartyName,
-                        receipt.counterpartyPhone,
+                        receipt.counterpartyPhone?.let { PrivacyRedaction.maskPhoneNumber(it) },
                         receipt.accountReference?.let { "Acct: $it" }
                     ).joinToString(" • ")
                     if (party.isNotBlank()) {
@@ -505,7 +514,7 @@ private fun ReadyMatchReceiptCard(
             }
 
             Text(
-                text = receipt.rawSnippet,
+                text = PrivacyRedaction.sanitizeMpesaSnippet(receipt.rawSnippet),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2
@@ -577,8 +586,9 @@ private fun UnmatchedReceiptCard(
     val suggested = evaluation.suggestedLease
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("unmatched_receipt_card_${receipt.id}")
@@ -599,7 +609,7 @@ private fun UnmatchedReceiptCard(
                     )
                     val party = listOfNotNull(
                         receipt.counterpartyName,
-                        receipt.counterpartyPhone,
+                        receipt.counterpartyPhone?.let { PrivacyRedaction.maskPhoneNumber(it) },
                         receipt.accountReference?.let { "Acct: $it" }
                     ).joinToString(" • ")
                     if (party.isNotBlank()) {
@@ -637,7 +647,7 @@ private fun UnmatchedReceiptCard(
                 }
             }
             Text(
-                text = receipt.rawSnippet,
+                text = PrivacyRedaction.sanitizeMpesaSnippet(receipt.rawSnippet),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2
@@ -709,8 +719,9 @@ private fun ProcessedReceiptCard(
     val isReconciled = receipt.statusEnum() == MpesaReceiptStatus.RECONCILED
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -736,7 +747,7 @@ private fun ProcessedReceiptCard(
                 )
             }
             Text(
-                receipt.rawSnippet,
+                PrivacyRedaction.sanitizeMpesaSnippet(receipt.rawSnippet),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2

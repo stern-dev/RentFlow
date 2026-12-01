@@ -161,6 +161,7 @@ fun DocumentVaultDialog(
     onBatchUpdateAnnotationVisibility: ((List<DocumentAnnotation>, AnnotationVisibility, List<String>) -> Unit)? = null,
     onBatchDeleteAnnotations: ((List<DocumentAnnotation>) -> Unit)? = null
 ) {
+    SensitiveScreenScopeEffect()
     var filterState by remember { mutableStateOf(DocumentVaultFilterState()) }
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     var tabScopedDuringFilter by remember { mutableStateOf(false) }
@@ -1040,6 +1041,7 @@ fun ScannedDocumentViewerDialog(
     onOpenAnnotationPreview: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    SensitiveScreenScopeEffect()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pageIdx by remember(document.id) { mutableIntStateOf(0) }

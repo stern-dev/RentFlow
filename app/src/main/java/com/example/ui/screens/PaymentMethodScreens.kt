@@ -81,12 +81,16 @@ import com.example.domain.model.PaymentRoleScope
 import com.example.domain.model.SavedPaymentMethod
 import com.example.domain.model.UserRole
 import com.example.ui.components.ConfirmationDialog
+import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.PillTone
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SensitiveScreenScopeEffect
 import com.example.ui.components.StatusPill
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusErrorBg
 import com.example.ui.theme.StatusInfo
@@ -142,6 +146,7 @@ fun PaymentMethodSelectionScreen(
     onSetDefaultMethod: (String) -> Unit,
     onDeleteMethod: (String) -> Unit
 ) {
+    SensitiveScreenScopeEffect()
     BackHandler(onBack = onBack)
 
     val allMethods = (methodsState as? UiState.Success)?.data ?: emptyList()
@@ -172,6 +177,7 @@ fun PaymentMethodSelectionScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
@@ -189,10 +195,10 @@ fun PaymentMethodSelectionScreen(
         bottomBar = {
             if (effectiveSelected != null) {
                 Surface(
-                    tonalElevation = 2.dp,
-                    shadowElevation = 2.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, translucentCardBorder()),
+                    color = translucentCardSurfaceColor(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -418,7 +424,8 @@ fun PaymentMethodSelectionScreen(
                                         prefillSuggestion = null
                                         methodToEdit = null
                                         showAddDialog = true
-                                    }
+                                    },
+                                    art = EmptyStateArt.PAYMENTS
                                 )
                             }
                         } else if (filtered.isEmpty()) {
@@ -524,15 +531,17 @@ private fun SavedPaymentMethodCard(
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.22f)
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f)
             } else {
-                MaterialTheme.colorScheme.surface
+                translucentCardSurfaceColor()
             }
         ),
-        border = BorderStroke(
-            width = if (isSelected) 2.dp else 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-        ),
+        border = if (isSelected) {
+            BorderStroke(2.dp, MaterialTheme.colorScheme.secondary)
+        } else {
+            BorderStroke(1.dp, translucentCardBorder())
+        },
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onSelect() }

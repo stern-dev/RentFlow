@@ -1,6 +1,7 @@
 package com.example.data.firebase
 
-import android.util.Log
+import com.example.BuildConfig
+import com.example.data.security.AppLog
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -28,6 +29,16 @@ fun handleFirestoreError(
     val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
+
+    if (!BuildConfig.DEBUG) {
+        val summary = JSONObject().apply {
+            put("operationType", operationType.value)
+            put("path", path)
+            put("error", rootError.message ?: rootError::class.java.simpleName)
+        }.toString()
+        AppLog.e("FirestoreError", "Firestore Error: $summary")
+        return summary
+    }
 
     val currentUser = try {
         Firebase.auth.currentUser
@@ -58,7 +69,7 @@ fun handleFirestoreError(
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    AppLog.e("FirestoreError", "Firestore Error: $jsonString")
     return jsonString
 }
 

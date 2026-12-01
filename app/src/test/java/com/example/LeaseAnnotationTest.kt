@@ -320,13 +320,14 @@ class LeaseAnnotationTest {
                     onCreateAnnotation = { created ->
                         annotations.add(created.copy(id = "ann_${nextId++}"))
                     },
-                    onUpdateAnnotation = { existing, noteText, color, excerpt ->
+                    onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, _ ->
                         val idx = annotations.indexOfFirst { it.id == existing.id }
                         if (idx >= 0) {
                             annotations[idx] = existing.copy(
                                 noteText = noteText,
                                 color = color.name,
-                                highlightedText = excerpt
+                                highlightedText = excerpt,
+                                visibility = visibility.name
                             )
                         }
                     },

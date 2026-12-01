@@ -1,6 +1,6 @@
 package com.example.data.notifications
 
-import android.util.Log
+import com.example.data.security.AppLog
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
@@ -15,7 +15,7 @@ class RentFlowMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.d(TAG, "FCM registration token refreshed")
+        AppLog.d(TAG, "FCM registration token refreshed")
         serviceScope.launch {
             FcmTokenRepository(applicationContext).registerRefreshedToken(token)
         }

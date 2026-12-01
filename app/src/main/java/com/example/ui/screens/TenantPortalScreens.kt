@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,7 +66,6 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -134,6 +134,7 @@ import com.example.ui.components.DepositSettlementSummaryCard
 import com.example.ui.components.DocumentScannerModal
 import com.example.ui.components.DocumentVaultDialog
 import com.example.ui.components.DocumentVaultTab
+import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.buildCategorizedVaultState
 import com.example.ui.components.ErrorBannerCard
@@ -146,6 +147,7 @@ import com.example.ui.components.PaymentHistoryList
 import com.example.ui.components.PaymentInstructionCard
 import com.example.ui.components.PendingScanPayload
 import com.example.ui.components.PillTone
+import com.example.ui.components.RentFlowFrostedTabRow
 import com.example.ui.components.RentPaymentTrendsCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -160,6 +162,11 @@ import com.example.ui.components.TenantRenewalOfferReviewDialog
 import com.example.ui.components.annotationTarget
 import com.example.ui.components.exportDepositSettlementPdf
 import com.example.ui.components.exportMoveInChecklistPdf
+import com.example.ui.components.mergeFloatingContentPadding
+import com.example.ui.components.rememberShouldPlayDashboardEntrance
+import com.example.ui.components.staggeredDashboardEntrance
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.BrushedSilver
 import com.example.ui.theme.CobaltLight
 import com.example.ui.theme.DarkOutline
@@ -337,11 +344,15 @@ fun TenantDashboardScreen(
         } ?: activeLease
     }
 
+    val playEntrance = rememberShouldPlayDashboardEntrance("tenant_home")
+
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = mergeFloatingContentPadding(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        var animIndex = 0
+        val heroSlot = animIndex++
         item {
             val isDark = LocalIsDarkTheme.current
             val statusTone = when (accountSummary.paymentStatusLabel) {
@@ -357,6 +368,7 @@ fun TenantDashboardScreen(
                 shadowElevation = 2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .staggeredDashboardEntrance(index = heroSlot, enabled = playEntrance)
                     .background(
                         brush = Brush.linearGradient(
                             if (isDark) listOf(DarkSurfaceVariant, DarkPrimaryContainer)
@@ -451,6 +463,7 @@ fun TenantDashboardScreen(
         if (dueReminders.isNotEmpty() && activeLease != null) {
             val topReminder = dueReminders.first()
             val isOverdue = topReminder.urgency == RentReminderUrgency.OVERDUE
+            val reminderSlot = animIndex++
             item {
                 val isDark = LocalIsDarkTheme.current
                 val warnBg = if (isDark) StatusWarningBgDark else StatusWarningBg
@@ -468,6 +481,7 @@ fun TenantDashboardScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredDashboardEntrance(index = reminderSlot, enabled = playEntrance)
                         .testTag("tenant_rent_reminder_banner")
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -511,12 +525,18 @@ fun TenantDashboardScreen(
             }
         }
 
+        val quickActionsSlot = animIndex++
         item {
             val isDark = LocalIsDarkTheme.current
             val qrAccent = if (isDark) MpesaEmeraldLight else MpesaEmerald
             val qrContainer = if (isDark) MpesaEmeraldContainerDark else MpesaEmeraldContainerLight
             val qrBorder = if (isDark) MpesaEmeraldBorderDark else MpesaEmeraldBorderLight
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredDashboardEntrance(index = quickActionsSlot, enabled = playEntrance)
+            ) {
                 Button(
                     onClick = onNavigatePayRent,
                     enabled = activeLease != null,
@@ -561,40 +581,52 @@ fun TenantDashboardScreen(
             }
         }
 
+        val trendsSlot = animIndex++
         item {
-            RentPaymentTrendsCard(summary = paymentTrends)
+            Box(modifier = Modifier.staggeredDashboardEntrance(index = trendsSlot, enabled = playEntrance)) {
+                RentPaymentTrendsCard(summary = paymentTrends)
+            }
         }
 
         val pendingOfferLease = activeLease?.takeIf {
             it.statusEnum() == LeaseStatus.ACTIVE && it.renewalOfferStatusEnum() == RenewalOfferStatus.PENDING
         }
         if (pendingOfferLease != null) {
+            val offerSlot = animIndex++
             item(key = "tenant_renewal_offer_banner") {
-                TenantRenewalOfferCard(
-                    lease = pendingOfferLease,
-                    onReviewOffer = { leaseOfferToReview = pendingOfferLease }
-                )
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = offerSlot, enabled = playEntrance)) {
+                    TenantRenewalOfferCard(
+                        lease = pendingOfferLease,
+                        onReviewOffer = { leaseOfferToReview = pendingOfferLease }
+                    )
+                }
             }
         }
 
         if (activeLease == null) {
+            val emptySlot = animIndex++
             item {
-                EmptyStateCard(
-                    title = "Welcome to Your Tenant Home",
-                    message = "You don't have an active tenancy assigned yet. Browse published Kenyan rentals to apply, or share your RentFlow User ID (${currentUser.userId}) from your Profile with your landlord.",
-                    ctaLabel = "Browse Available Units",
-                    onCtaClick = onNavigateDiscovery
-                )
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = emptySlot, enabled = playEntrance)) {
+                    EmptyStateCard(
+                        title = "Welcome to Your Tenant Home",
+                        message = "You don't have an active tenancy assigned yet. Browse published Kenyan rentals to apply, or share your RentFlow User ID (${currentUser.userId}) from your Profile with your landlord.",
+                        ctaLabel = "Browse Available Units",
+                        onCtaClick = onNavigateDiscovery
+                    )
+                }
             }
         } else {
             val lease = activeLease!!
+            val leaseCardSlot = animIndex++
             item {
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredDashboardEntrance(index = leaseCardSlot, enabled = playEntrance)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -643,102 +675,121 @@ fun TenantDashboardScreen(
             }
 
             activeBuildingLocation?.let { buildingLoc ->
+                val mapSlot = animIndex++
                 item {
-                    BuildingMapPreviewCard(
-                        buildingName = lease.propertyName,
-                        location = buildingLoc,
-                        onDirectionsClick = {
-                            DirectionsLauncher.openGoogleMapsDirections(
-                                context = context,
-                                latitude = buildingLoc.latitude,
-                                longitude = buildingLoc.longitude,
-                                label = lease.propertyName
-                            )
-                        },
-                        testTag = "tenant_building_location_card"
-                    )
+                    Box(modifier = Modifier.staggeredDashboardEntrance(index = mapSlot, enabled = playEntrance)) {
+                        BuildingMapPreviewCard(
+                            buildingName = lease.propertyName,
+                            location = buildingLoc,
+                            onDirectionsClick = {
+                                DirectionsLauncher.openGoogleMapsDirections(
+                                    context = context,
+                                    latitude = buildingLoc.latitude,
+                                    longitude = buildingLoc.longitude,
+                                    label = lease.propertyName
+                                )
+                            },
+                            testTag = "tenant_building_location_card"
+                        )
+                    }
                 }
             }
         }
 
         val activeMoveOutLease = activeLease?.takeIf { it.statusEnum() == LeaseStatus.ACTIVE }
         if (activeMoveOutLease != null) {
+            val moveOutSlot = animIndex++
             item(key = "tenant_move_out_notice_section") {
-                TenantMoveOutNoticeCard(
-                    lease = activeMoveOutLease,
-                    isBusy = busy,
-                    onOpenSubmitNotice = { showMoveOutNoticeDialog = true },
-                    onWithdrawNotice = {
-                        viewModel.withdrawMoveOutNotice(
-                            lease = activeMoveOutLease,
-                            actorName = currentUser.fullName
-                        )
-                    }
-                )
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = moveOutSlot, enabled = playEntrance)) {
+                    TenantMoveOutNoticeCard(
+                        lease = activeMoveOutLease,
+                        isBusy = busy,
+                        onOpenSubmitNotice = { showMoveOutNoticeDialog = true },
+                        onWithdrawNotice = {
+                            viewModel.withdrawMoveOutNotice(
+                                lease = activeMoveOutLease,
+                                actorName = currentUser.fullName
+                            )
+                        }
+                    )
+                }
             }
         }
 
         if (activeLease != null || activeConditionChecklist != null) {
+            val condChecklistSlot = animIndex++
             item(key = "tenant_condition_checklist_summary") {
                 val label = activeLease?.let { "${it.propertyName} • Unit ${it.unitNumber}" }
                     ?: activeConditionChecklist?.let { "${it.propertyName} • Unit ${it.unitNumber}" }
                     ?: "Move-In Room Inspection"
-                MoveInConditionChecklistSummaryCard(
-                    checklist = activeConditionChecklist,
-                    isTenantView = true,
-                    propertyUnitLabel = label,
-                    onOpenChecklist = {
-                        if (activeConditionChecklist != null) {
-                            conditionChecklistForReview = activeConditionChecklist
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = condChecklistSlot, enabled = playEntrance)) {
+                    MoveInConditionChecklistSummaryCard(
+                        checklist = activeConditionChecklist,
+                        isTenantView = true,
+                        propertyUnitLabel = label,
+                        onOpenChecklist = {
+                            if (activeConditionChecklist != null) {
+                                conditionChecklistForReview = activeConditionChecklist
+                            }
+                        },
+                        onExportPdf = { cl ->
+                            val linkedLease = tenantLeases.firstOrNull { it.id == cl.leaseId } ?: activeLease
+                            conditionChecklistForPdfViewer = cl to linkedLease
                         }
-                    },
-                    onExportPdf = { cl ->
-                        val linkedLease = tenantLeases.firstOrNull { it.id == cl.leaseId } ?: activeLease
-                        conditionChecklistForPdfViewer = cl to linkedLease
-                    }
-                )
+                    )
+                }
             }
         }
 
         if (activeChecklist != null) {
+            val checklistSlot = animIndex++
             item(key = "tenant_checklist_summary") {
                 val label = activeLease?.let { "${it.propertyName} • Unit ${it.unitNumber}" }
                     ?: "${activeChecklist.propertyName} • Unit ${activeChecklist.unitNumber}"
-                MoveInChecklistSummaryCard(
-                    checklist = activeChecklist,
-                    isTenantView = true,
-                    propertyUnitLabel = label,
-                    onOpenChecklist = {
-                        checklistForReview = activeChecklist
-                    },
-                    onExportPdf = { cl -> exportMoveInChecklistPdf(context, cl) }
-                )
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = checklistSlot, enabled = playEntrance)) {
+                    MoveInChecklistSummaryCard(
+                        checklist = activeChecklist,
+                        isTenantView = true,
+                        propertyUnitLabel = label,
+                        onOpenChecklist = {
+                            checklistForReview = activeChecklist
+                        },
+                        onExportPdf = { cl -> exportMoveInChecklistPdf(context, cl) }
+                    )
+                }
             }
         }
 
         if (settlementLease != null && (primarySettlement != null || activeLease != null)) {
+            val settlementSlot = animIndex++
             item(key = "tenant_deposit_settlement_summary") {
-                DepositSettlementSummaryCard(
-                    settlement = primarySettlement,
-                    lease = settlementLease,
-                    isTenantView = true,
-                    onOpenSettlement = {
-                        if (primarySettlement != null) {
-                            settlementForReview = primarySettlement
-                        }
-                    },
-                    onExportPdf = { ds -> exportDepositSettlementPdf(context, ds) }
-                )
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = settlementSlot, enabled = playEntrance)) {
+                    DepositSettlementSummaryCard(
+                        settlement = primarySettlement,
+                        lease = settlementLease,
+                        isTenantView = true,
+                        onOpenSettlement = {
+                            if (primarySettlement != null) {
+                                settlementForReview = primarySettlement
+                            }
+                        },
+                        onExportPdf = { ds -> exportDepositSettlementPdf(context, ds) }
+                    )
+                }
             }
         }
 
         if (activeLease != null || vaultSummaryState.totalCount > 0) {
+            val vaultSlot = animIndex++
             item(key = "tenant_unit_documents_card") {
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                    modifier = Modifier.fillMaxWidth().testTag("tenant_documents_card")
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredDashboardEntrance(index = vaultSlot, enabled = playEntrance)
+                        .testTag("tenant_documents_card")
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -787,14 +838,24 @@ fun TenantDashboardScreen(
         }
 
         if (announcements.isNotEmpty()) {
-            item { SectionHeader("Property Announcements") }
-            items(announcements.take(3), key = { it.id }) { ann ->
+            val annHeaderSlot = animIndex++
+            item {
+                SectionHeader(
+                    title = "Property Announcements",
+                    modifier = Modifier.staggeredDashboardEntrance(index = annHeaderSlot, enabled = playEntrance)
+                )
+            }
+            val annBaseSlot = animIndex
+            val annPreview = announcements.take(3)
+            animIndex += annPreview.size
+            itemsIndexed(annPreview, key = { _, ann -> ann.id }) { idx, ann ->
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
                     border = BorderStroke(1.dp, StatusInfo.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .staggeredDashboardEntrance(index = annBaseSlot + idx, enabled = playEntrance)
                         .clickable { previewDocument = TenantPreviewDocument.PropertyNotice(ann) }
                         .testTag("tenant_announcement_card_${ann.id}")
                 ) {
@@ -836,25 +897,55 @@ fun TenantDashboardScreen(
         }
 
         if (payments.isNotEmpty()) {
-            item { SectionHeader("Recent Rent Payments", "View All", onNavigatePayRent) }
-            items(payments.take(3), key = { it.id }) { pay ->
-                TenantPaymentCard(pay = pay, onDownloadReceipt = {
-                    previewDocument = resolvePaymentReceiptPreview(pay, paymentReceipts, invoices)
-                })
+            val payHeaderSlot = animIndex++
+            item {
+                SectionHeader(
+                    title = "Recent Rent Payments",
+                    actionLabel = "View All",
+                    onActionClick = onNavigatePayRent,
+                    modifier = Modifier.staggeredDashboardEntrance(index = payHeaderSlot, enabled = playEntrance)
+                )
+            }
+            val payBaseSlot = animIndex
+            val payPreview = payments.take(3)
+            animIndex += payPreview.size
+            itemsIndexed(payPreview, key = { _, pay -> pay.id }) { idx, pay ->
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = payBaseSlot + idx, enabled = playEntrance)) {
+                    TenantPaymentCard(pay = pay, onDownloadReceipt = {
+                        previewDocument = resolvePaymentReceiptPreview(pay, paymentReceipts, invoices)
+                    })
+                }
             }
         }
 
         if (tickets.isNotEmpty()) {
-            item { SectionHeader("Active Maintenance Requests", "All Tickets", onNavigateMaintenance) }
-            items(tickets.take(3), key = { it.id }) { req ->
-                MaintenanceCard(req = req)
+            val ticketHeaderSlot = animIndex++
+            item {
+                SectionHeader(
+                    title = "Active Maintenance Requests",
+                    actionLabel = "All Tickets",
+                    onActionClick = onNavigateMaintenance,
+                    modifier = Modifier.staggeredDashboardEntrance(index = ticketHeaderSlot, enabled = playEntrance)
+                )
+            }
+            val ticketBaseSlot = animIndex
+            val ticketPreview = tickets.take(3)
+            animIndex += ticketPreview.size
+            itemsIndexed(ticketPreview, key = { _, req -> req.id }) { idx, req ->
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = ticketBaseSlot + idx, enabled = playEntrance)) {
+                    MaintenanceCard(req = req)
+                }
             }
         }
 
+        val browseSlot = animIndex++
         item {
             OutlinedButton(
                 onClick = onNavigateDiscovery,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .staggeredDashboardEntrance(index = browseSlot, enabled = playEntrance)
             ) {
                 Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -958,15 +1049,19 @@ fun TenantDashboardScreen(
             annotations = activeAnnotations,
             authorUid = currentUser.userId,
             authorName = currentUser.fullName,
+            authorRole = currentUser.activeRoleEnum(),
             onActivePreviewDocChanged = { docId -> viewModel.setActiveAnnotatedDocument(docId) },
             onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
-            onUpdateAnnotation = { existing, noteText, color, excerpt ->
-                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt)
+            onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, participants ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt, visibility, participants)
             },
             onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
             onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
             onBatchRecolorAnnotations = { items, color ->
                 viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchUpdateAnnotationVisibility = { items, visibility, participants ->
+                viewModel.batchUpdateDocumentAnnotationVisibility(items, visibility, participants)
             },
             onBatchDeleteAnnotations = { items ->
                 viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
@@ -1056,14 +1151,18 @@ fun TenantDashboardScreen(
             annotations = scopedAnnotations,
             authorUid = currentUser.userId,
             authorName = currentUser.fullName,
+            authorRole = currentUser.activeRoleEnum(),
             onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
-            onUpdateAnnotation = { existing, noteText, color, excerpt ->
-                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt)
+            onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, participants ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt, visibility, participants)
             },
             onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
             onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
             onBatchRecolorAnnotations = { items, color ->
                 viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchUpdateAnnotationVisibility = { items, visibility, participants ->
+                viewModel.batchUpdateDocumentAnnotationVisibility(items, visibility, participants)
             },
             onBatchDeleteAnnotations = { items ->
                 viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
@@ -1103,7 +1202,9 @@ fun TenantPaymentsScreen(
     onDismissDetectedReceipt: (MpesaReceipt) -> Unit = {},
     onOpenQrScanner: () -> Unit = {},
     initialQrNotice: ParsedRentQrNotice? = null,
-    onConsumeQrNotice: () -> Unit = {}
+    onConsumeQrNotice: () -> Unit = {},
+    openPayDialogImmediately: Boolean = false,
+    onConsumePayDialogTrigger: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activeLease by viewModel.activeLease.collectAsStateWithLifecycle()
@@ -1148,6 +1249,24 @@ fun TenantPaymentsScreen(
 
     LaunchedEffect(previewDocument?.annotationTarget?.documentId) {
         viewModel.setActiveAnnotatedDocument(previewDocument?.annotationTarget?.documentId)
+    }
+
+    LaunchedEffect(openPayDialogImmediately, activeLease, linkedLeases, activeUnit, linkedUnits, invoicesState) {
+        if (openPayDialogImmediately) {
+            val targetLease = activeLease ?: linkedLeases.firstOrNull()
+            if (targetLease != null) {
+                selectedTab = 0
+                activePrefilledReceipt = null
+                activeQrNotice = null
+                paymentTargetLease = targetLease
+                paymentTargetUnit = activeUnit ?: linkedUnits[targetLease.unitId]
+                paymentTargetInvoice = invoices.firstOrNull { it.outstandingCents > 0L }
+                showPayDialog = true
+                onConsumePayDialogTrigger()
+            } else if (invoicesState !is UiState.Loading) {
+                onConsumePayDialogTrigger()
+            }
+        }
     }
 
     LaunchedEffect(initialPrefilledReceipt) {
@@ -1248,7 +1367,7 @@ fun TenantPaymentsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SecondaryTabRow(selectedTabIndex = selectedTab) {
+        RentFlowFrostedTabRow(selectedTabIndex = selectedTab) {
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
@@ -1371,8 +1490,9 @@ fun TenantPaymentsScreen(
                     item {
                         Card(
                             shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("tenant_selected_method_card")
@@ -1459,7 +1579,8 @@ fun TenantPaymentsScreen(
                             item {
                                 EmptyStateCard(
                                     title = "No Invoices Yet",
-                                    message = "When your landlord generates monthly KES invoices for your lease, they will appear here with exact due dates."
+                                    message = "When your landlord generates monthly KES invoices for your lease, they will appear here with exact due dates.",
+                                    art = EmptyStateArt.PAYMENTS
                                 )
                             }
                         } else {
@@ -1518,17 +1639,15 @@ fun TenantPaymentsScreen(
                                             containerColor = if (isHighlighted) {
                                                 MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
                                             } else {
-                                                MaterialTheme.colorScheme.surface
+                                                translucentCardSurfaceColor()
                                             }
                                         ),
-                                        border = BorderStroke(
-                                            width = if (isHighlighted) 2.dp else 1.dp,
-                                            color = if (isHighlighted) {
-                                                MaterialTheme.colorScheme.secondary
-                                            } else {
-                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                            }
-                                        ),
+                                        border = if (isHighlighted) {
+                                            BorderStroke(2.dp, MaterialTheme.colorScheme.secondary)
+                                        } else {
+                                            BorderStroke(1.dp, translucentCardBorder())
+                                        },
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .animateContentSize()
@@ -1736,7 +1855,8 @@ fun TenantPaymentsScreen(
                             item {
                                 EmptyStateCard(
                                     title = "No Payments Submitted Yet",
-                                    message = "Submit an M-Pesa/bank reference or run the simulated M-Pesa demo checkout to settle your rent."
+                                    message = "Submit an M-Pesa/bank reference or run the simulated M-Pesa demo checkout to settle your rent.",
+                                    art = EmptyStateArt.PAYMENTS
                                 )
                             }
                         } else {
@@ -1886,14 +2006,18 @@ fun TenantPaymentsScreen(
             annotations = scopedAnnotations,
             authorUid = currentUser.userId,
             authorName = currentUser.fullName,
+            authorRole = currentUser.activeRoleEnum(),
             onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
-            onUpdateAnnotation = { existing, noteText, color, excerpt ->
-                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt)
+            onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, participants ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt, visibility, participants)
             },
             onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
             onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
             onBatchRecolorAnnotations = { items, color ->
                 viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchUpdateAnnotationVisibility = { items, visibility, participants ->
+                viewModel.batchUpdateDocumentAnnotationVisibility(items, visibility, participants)
             },
             onBatchDeleteAnnotations = { items ->
                 viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
@@ -2025,17 +2149,15 @@ private fun TenantPaymentCard(
             containerColor = if (highlighted) {
                 MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
             } else {
-                MaterialTheme.colorScheme.surface
+                translucentCardSurfaceColor()
             }
         ),
-        border = BorderStroke(
-            width = if (highlighted) 2.dp else 1.dp,
-            color = if (highlighted) {
-                MaterialTheme.colorScheme.secondary
-            } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-            }
-        ),
+        border = if (highlighted) {
+            BorderStroke(2.dp, MaterialTheme.colorScheme.secondary)
+        } else {
+            BorderStroke(1.dp, translucentCardBorder())
+        },
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .let { mod ->
@@ -2592,7 +2714,9 @@ fun TenantPaymentSubmissionDialog(
 @Composable
 fun TenantMaintenanceScreen(
     viewModel: TenantViewModel,
-    currentUser: UserProfile = UserProfile()
+    currentUser: UserProfile = UserProfile(),
+    openCreateDialogImmediately: Boolean = false,
+    onConsumeCreateDialogTrigger: () -> Unit = {}
 ) {
     val activeLease by viewModel.activeLease.collectAsStateWithLifecycle()
     val linkedLeases by viewModel.linkedLeases.collectAsStateWithLifecycle()
@@ -2611,7 +2735,19 @@ fun TenantMaintenanceScreen(
     var followUpRequest by remember { mutableStateOf<MaintenanceRequest?>(null) }
     var lightboxState by remember { mutableStateOf<PhotoLightboxState?>(null) }
 
+    LaunchedEffect(openCreateDialogImmediately, unitTargets, maintenanceState) {
+        if (openCreateDialogImmediately) {
+            if (unitTargets.isNotEmpty()) {
+                showCreateDialog = true
+                onConsumeCreateDialogTrigger()
+            } else if (maintenanceState !is UiState.Loading) {
+                onConsumeCreateDialogTrigger()
+            }
+        }
+    }
+
     Scaffold(
+        containerColor = Color.Transparent,
         floatingActionButton = {
             if (unitTargets.isNotEmpty()) {
                 FloatingActionButton(
@@ -2671,7 +2807,8 @@ fun TenantMaintenanceScreen(
                                     "Link an active tenancy first to submit property maintenance requests."
                                 },
                                 ctaLabel = if (unitTargets.isNotEmpty()) "Submit Request" else null,
-                                onCtaClick = if (unitTargets.isNotEmpty()) { { showCreateDialog = true } } else null
+                                onCtaClick = if (unitTargets.isNotEmpty()) { { showCreateDialog = true } } else null,
+                                art = EmptyStateArt.REPAIRS
                             )
                         }
                     } else if (filtered.isEmpty()) {

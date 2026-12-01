@@ -32,6 +32,12 @@ class MpesaCapturePreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun clearAll() {
+        context.mpesaCaptureDataStore.edit { prefs ->
+            prefs.clear()
+        }
+    }
+
     companion object {
         fun isNotificationListenerEnabled(context: Context): Boolean {
             return try {

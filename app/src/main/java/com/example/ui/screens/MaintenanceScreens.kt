@@ -104,7 +104,10 @@ import com.example.domain.model.MaintenanceStatus
 import com.example.domain.model.RentalUnit
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.PillTone
+import com.example.ui.components.RentFlowAtmosphereBackdrop
 import com.example.ui.components.StatusPill
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.media.MaintenancePhotoProcessor
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusErrorBg
@@ -272,14 +275,17 @@ fun MaintenanceSubmissionScreenDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.background,
+            color = Color.Transparent,
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .testTag("maintenance_submission_screen")
         ) {
-            Scaffold(
-                topBar = {
+            Box(modifier = Modifier.fillMaxSize()) {
+                RentFlowAtmosphereBackdrop(modifier = Modifier.fillMaxSize())
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    topBar = {
                     TopAppBar(
                         title = {
                             Column {
@@ -305,7 +311,7 @@ fun MaintenanceSubmissionScreenDialog(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
+                            containerColor = translucentCardSurfaceColor(),
                             titleContentColor = MaterialTheme.colorScheme.onSurface
                         )
                     )
@@ -401,8 +407,8 @@ fun MaintenanceSubmissionScreenDialog(
                     // 1. Linked Firestore Rental Unit Card
                     Card(
                         shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                        border = BorderStroke(1.dp, translucentCardBorder()),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -510,8 +516,8 @@ fun MaintenanceSubmissionScreenDialog(
                     // 2. Issue Details Card
                     Card(
                         shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                        border = BorderStroke(1.dp, translucentCardBorder()),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -608,8 +614,8 @@ fun MaintenanceSubmissionScreenDialog(
                     // 3. Photo Evidence Upload Card
                     Card(
                         shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                        border = BorderStroke(1.dp, translucentCardBorder()),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -703,6 +709,7 @@ fun MaintenanceSubmissionScreenDialog(
                     Spacer(Modifier.height(12.dp))
                 }
             }
+            }
         }
     }
 
@@ -737,8 +744,9 @@ fun EnhancedMaintenanceCard(
 
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("maintenance_card_${req.id}")

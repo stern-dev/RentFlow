@@ -86,3 +86,21 @@ val MpesaEmeraldSurfaceDark = Color(0xFF10241A)
 val MpesaEmeraldBorderLight = Color(0xFFA7E3BE)
 val MpesaEmeraldBorderDark = Color(0xFF1F5939)
 
+// Atmospheric Top Gradient Header & Frosted Glass Chrome Tokens
+val TopAuraLightStart = Color(0xFFBDD2EC)
+val TopAuraLightMid = Color(0xFFDCE7F5)
+val TopAuraLightGlow = Color(0xFF7FA9DE)
+val TopAuraDarkStart = Color(0xFF1A355C)
+val TopAuraDarkMid = Color(0xFF11223C)
+val TopAuraDarkGlow = Color(0xFF2D5B8F)
+
+val GlassSurfaceLight = Color(0xB8F8FAFD)
+val GlassSurfaceDark = Color(0xBD101B2E)
+val GlassCardSurfaceLight = Color(0xDCF8FAFD)
+val GlassCardSurfaceDark = Color(0xD4142238)
+val GlassHighlightLight = Color(0xD9FFFFFF)
+val GlassHighlightDark = Color(0x3D9FB0C7)
+val GlassDockShadowLight = Color(0x1F0F1E36)
+val GlassDockShadowDark = Color(0x4D000000)
+
+

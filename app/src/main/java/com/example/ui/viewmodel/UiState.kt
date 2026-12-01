@@ -1,7 +1,7 @@
 package com.example.ui.viewmodel
 
-import android.util.Log
 import com.example.data.firebase.friendlyFirestoreMessage
+import com.example.data.security.AppLog
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +22,6 @@ fun <T> Flow<T>.asUiState(tag: String, fallbackError: String): Flow<UiState<T>> 
                 .firstOrNull()
             if (firestoreError == null && error is CancellationException) throw error
             val rootError = firestoreError ?: error
-            Log.w(tag, fallbackError, rootError)
+            AppLog.w(tag, fallbackError, rootError)
             emit(UiState.Error(friendlyFirestoreMessage(rootError, fallbackError)))
         }

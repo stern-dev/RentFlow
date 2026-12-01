@@ -3,9 +3,9 @@ package com.example.data.notifications
 import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.util.Log
 import com.example.data.repository.MpesaCapturePreferencesRepository
 import com.example.data.repository.MpesaReceiptRepository
+import com.example.data.security.AppLog
 import com.example.domain.finance.MpesaSmsParser
 import com.example.domain.model.MpesaCaptureSource
 import com.google.firebase.auth.FirebaseAuth
@@ -54,7 +54,7 @@ class MpesaNotificationListenerService : NotificationListenerService() {
                         source = MpesaCaptureSource.NOTIFICATION
                     )
             } catch (e: Exception) {
-                Log.w("MpesaListener", "Skipped notification staging: ${e.message}")
+                AppLog.w("MpesaListener", "Skipped notification staging", e)
             }
         }
     }

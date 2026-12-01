@@ -28,4 +28,10 @@ class ThemePreferencesRepository(private val context: Context) {
             prefs[themeKey] = mode.name
         }
     }
+
+    suspend fun clearAll() {
+        context.rentFlowDataStore.edit { prefs ->
+            prefs.clear()
+        }
+    }
 }

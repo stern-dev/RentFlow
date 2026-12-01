@@ -82,6 +82,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -97,6 +98,9 @@ import com.example.domain.model.InviteStatus
 import com.example.domain.model.RoleInvite
 import com.example.domain.model.UserRole
 import com.example.ui.components.ErrorBannerCard
+import com.example.ui.components.RentFlowAtmosphereBackdrop
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.BrushedSilver
 import com.example.ui.theme.DarkOutline
 import com.example.ui.theme.DarkPrimaryContainer
@@ -128,7 +132,8 @@ fun AuthScreen(
     onEmailSignIn: ((email: String, password: String) -> Unit)? = null,
     onEmailRegister: ((fullName: String, email: String, password: String) -> Unit)? = null,
     onSendPasswordReset: ((email: String) -> Unit)? = null,
-    onClearMessages: (() -> Unit)? = null
+    onClearMessages: (() -> Unit)? = null,
+    onOpenWelcomeTour: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -220,14 +225,15 @@ fun AuthScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        contentAlignment = Alignment.TopCenter
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        RentFlowAtmosphereBackdrop(modifier = Modifier.fillMaxSize())
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -260,27 +266,55 @@ fun AuthScreen(
                     contentAlignment = Alignment.BottomStart
                 ) {
                     Column {
-                        Surface(
-                            color = MutedCobalt.copy(alpha = 0.34f),
-                            border = BorderStroke(1.dp, BrushedSilver.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(999.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            Surface(
+                                color = MutedCobalt.copy(alpha = 0.34f),
+                                border = BorderStroke(1.dp, BrushedSilver.copy(alpha = 0.35f)),
+                                shape = RoundedCornerShape(999.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Apartment,
-                                    contentDescription = "RentFlow Logo",
-                                    tint = BrushedSilver,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "RENTFLOW",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = BrushedSilver
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Apartment,
+                                        contentDescription = "RentFlow Logo",
+                                        tint = BrushedSilver,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "RENTFLOW",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = BrushedSilver
+                                    )
+                                }
+                            }
+                            if (onOpenWelcomeTour != null) {
+                                Surface(
+                                    onClick = onOpenWelcomeTour,
+                                    color = MidnightInk.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, BrushedSilver.copy(alpha = 0.42f)),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auth_welcome_tour_button")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.onboarding_tour_pill),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = BrushedSilver
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -302,8 +336,8 @@ fun AuthScreen(
 
             Card(
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -592,6 +626,7 @@ fun AuthScreen(
                 FeatureBadgeCard(Icons.Filled.Key, "Tenants", "Rent, Receipts & Repairs", Modifier.weight(1f))
             }
         }
+        }
     }
 
     if (showForgotPasswordDialog) {
@@ -753,22 +788,23 @@ fun EmailVerificationScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
+    Box(modifier = Modifier.fillMaxSize()) {
+        RentFlowAtmosphereBackdrop(modifier = Modifier.fillMaxSize())
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
+            ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.padding(24.dp)
@@ -857,6 +893,7 @@ fun EmailVerificationScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -864,8 +901,8 @@ fun EmailVerificationScreen(
 private fun FeatureBadgeCard(icon: ImageVector, title: String, subtitle: String, modifier: Modifier = Modifier) {
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
     ) {
@@ -936,57 +973,27 @@ fun RoleOnboardingScreen(
         Triple(UserRole.MAINTENANCE_STAFF, "Maintenance Staff", Icons.Filled.Build)
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
-            .widthIn(max = 600.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    var fullSetupTourStartIndex by remember { mutableStateOf<Int?>(null) }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        val isDark = LocalIsDarkTheme.current
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, if (isDark) DarkOutline else BrushedSilver.copy(alpha = 0.24f)),
-            shadowElevation = 2.dp,
+        RentFlowAtmosphereBackdrop(modifier = Modifier.fillMaxSize())
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    brush = Brush.linearGradient(
-                        if (isDark) listOf(DarkSurfaceVariant, DarkPrimaryContainer)
-                        else listOf(MidnightInk, MidnightSlate)
-                    ),
-                    shape = MaterialTheme.shapes.large
-                )
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+                .widthIn(max = 600.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(20.dp)
-            ) {
-                Surface(
-                    color = MutedCobalt.copy(alpha = 0.34f),
-                    border = BorderStroke(1.dp, BrushedSilver.copy(alpha = 0.32f)),
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = "ONBOARDING",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = BrushedSilver,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-                Text("Complete Your RentFlow Profile", style = MaterialTheme.typography.headlineSmall, color = DarkTextPrimary)
-                Text(
-                    "Your selected roles are locked after setup. New roles later require an organization invite or Administrator grant.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = DarkTextSecondary
-                )
-            }
-        }
+            RoleSetupPillarCarousel(
+                primaryRole = primaryRole,
+                onLaunchFullTour = { pageIndex -> fullSetupTourStartIndex = pageIndex }
+            )
 
         if (!validationError.isNullOrBlank()) ErrorBannerCard(validationError!!)
         if (!errorText.isNullOrBlank()) ErrorBannerCard(errorText)
@@ -1065,7 +1072,9 @@ fun RoleOnboardingScreen(
 
         Card(
             shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+            border = BorderStroke(1.dp, translucentCardBorder()),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Account Details", style = MaterialTheme.typography.titleMedium)
@@ -1096,7 +1105,9 @@ fun RoleOnboardingScreen(
 
         Card(
             shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+            border = BorderStroke(1.dp, translucentCardBorder()),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Select Your Initial Roles & Primary Dashboard", style = MaterialTheme.typography.titleMedium)
@@ -1201,6 +1212,17 @@ fun RoleOnboardingScreen(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         ) {
             Text("Use Another Account")
+        }
+        }
+
+        fullSetupTourStartIndex?.let { startIndex ->
+            androidx.activity.compose.BackHandler { fullSetupTourStartIndex = null }
+            WelcomeOnboardingScreen(
+                onFinish = { fullSetupTourStartIndex = null },
+                onSkip = { fullSetupTourStartIndex = null },
+                initialPillarIndex = startIndex,
+                primaryCtaLabel = stringResource(R.string.onboarding_continue_setup)
+            )
         }
     }
 }

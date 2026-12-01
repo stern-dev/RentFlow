@@ -65,7 +65,6 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -133,6 +132,7 @@ import com.example.ui.components.ChecklistOverviewTab
 import com.example.ui.components.CriticalActionConfirmationDialog
 import com.example.ui.components.DocumentScannerModal
 import com.example.ui.components.DocumentVaultDialog
+import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.LandlordDepositSettlementDialog
@@ -147,8 +147,11 @@ import com.example.ui.components.MoveOutNoticeReviewDialog
 import com.example.ui.components.PaymentInstructionCard
 import com.example.ui.components.PendingScanPayload
 import com.example.ui.components.PillTone
+import com.example.ui.components.RentFlowFrostedScrollableTabRow
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.StatusSuccess
@@ -192,6 +195,7 @@ fun LandlordPortfolioScreen(
     val checklistOverviewFilter by viewModel.checklistOverviewFilter.collectAsStateWithLifecycle()
     val settlementsState by viewModel.depositSettlements.collectAsStateWithLifecycle()
     val scannedDocsState by viewModel.scannedDocuments.collectAsStateWithLifecycle()
+    val activeAnnotationsState by viewModel.activeDocumentAnnotations.collectAsStateWithLifecycle()
     val scanOcrState by viewModel.scanOcrState.collectAsStateWithLifecycle()
     val activeOrgId by viewModel.activeOrgId.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
@@ -205,6 +209,7 @@ fun LandlordPortfolioScreen(
     val conditionChecklists = (conditionChecklistsState as? UiState.Success)?.data ?: emptyList()
     val settlements = (settlementsState as? UiState.Success)?.data ?: emptyList()
     val scannedDocuments = (scannedDocsState as? UiState.Success)?.data ?: emptyList()
+    val activeAnnotations = (activeAnnotationsState as? UiState.Success)?.data ?: emptyList()
 
     val uid = currentUser.userId
     val activeRole = currentUser.activeRoleEnum()
@@ -298,6 +303,7 @@ fun LandlordPortfolioScreen(
     )
 
     Scaffold(
+        containerColor = Color.Transparent,
         floatingActionButton = {
             val showFab = (selectedTab == 0 && (canCreateProperty || organizations.isEmpty())) ||
                 (selectedTab == 1 && (creatableProperties.isNotEmpty() || (organizations.isEmpty() && canCreateProperty)))
@@ -321,7 +327,7 @@ fun LandlordPortfolioScreen(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            SecondaryScrollableTabRow(
+            RentFlowFrostedScrollableTabRow(
                 selectedTabIndex = selectedTab,
                 edgePadding = 12.dp
             ) {
@@ -927,7 +933,27 @@ fun LandlordPortfolioScreen(
             },
             onDismiss = { vaultTarget = null },
             leases = filteredLeases,
-            invoices = filteredInvoices
+            invoices = filteredInvoices,
+            annotations = activeAnnotations,
+            authorUid = uid,
+            authorName = currentUser.fullName,
+            authorRole = activeRole,
+            onActivePreviewDocChanged = { docId -> viewModel.setActiveAnnotatedDocument(docId) },
+            onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
+            onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, participants ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt, visibility, participants)
+            },
+            onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
+            onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
+            onBatchRecolorAnnotations = { items, color ->
+                viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchUpdateAnnotationVisibility = { items, visibility, participants ->
+                viewModel.batchUpdateDocumentAnnotationVisibility(items, visibility, participants)
+            },
+            onBatchDeleteAnnotations = { items ->
+                viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
+            }
         )
     }
 
@@ -1004,7 +1030,8 @@ private fun PropertiesTab(
                     "Ask a Landlord / Organization Owner to invite you or assign you as Property Manager."
                 },
                 ctaLabel = if (canCreateProperty) "Create Organization" else null,
-                onCtaClick = if (canCreateProperty) onCreateOrgRequest else null
+                onCtaClick = if (canCreateProperty) onCreateOrgRequest else null,
+                art = EmptyStateArt.PORTFOLIO
             )
         }
         return
@@ -1030,8 +1057,9 @@ private fun PropertiesTab(
             val pendingTeamInvites = orgInvites.filter { it.statusEnum() == InviteStatus.PENDING }
             Card(
                 shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -1104,7 +1132,8 @@ private fun PropertiesTab(
                                 "Properties you are assigned to manage will appear here."
                             },
                             ctaLabel = if (canCreateProperty) "Register Property" else null,
-                            onCtaClick = if (canCreateProperty) onAddProperty else null
+                            onCtaClick = if (canCreateProperty) onAddProperty else null,
+                            art = EmptyStateArt.PORTFOLIO
                         )
                     }
                 } else {
@@ -1119,8 +1148,9 @@ private fun PropertiesTab(
                             val countySuffix = if (prop.county.isNotBlank()) " • ${prop.county} County" else ""
                             Card(
                                 shape = MaterialTheme.shapes.medium,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                                border = BorderStroke(1.dp, translucentCardBorder()),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1426,7 +1456,8 @@ private fun UnitsMatrixTab(
                         title = "No Rental Units Added",
                         message = "Add units to your properties to set KES rent, deposit, amenities, and publish vacant units for applications.",
                         ctaLabel = if (creatableProp != null) "Add First Unit" else null,
-                        onCtaClick = creatableProp?.let { p -> { onAddUnit(p) } }
+                        onCtaClick = creatableProp?.let { p -> { onAddUnit(p) } },
+                        art = EmptyStateArt.PORTFOLIO
                     )
                 }
             } else {
@@ -1949,7 +1980,8 @@ private fun ApplicationsTab(
                 Box(Modifier.padding(16.dp)) {
                     EmptyStateCard(
                         title = "No Rental Applications Yet",
-                        message = "Published available units receive tenant applications directly here for review and lease onboarding."
+                        message = "Published available units receive tenant applications directly here for review and lease onboarding.",
+                        art = EmptyStateArt.PORTFOLIO
                     )
                 }
             } else {
@@ -1967,8 +1999,9 @@ private fun ApplicationsTab(
                         }
                         Card(
                             shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2049,7 +2082,8 @@ private fun LeasesTab(
                 Box(Modifier.padding(16.dp)) {
                     EmptyStateCard(
                         title = "No Active Leases",
-                        message = "Approve a rental application or select an available unit in the Units tab to create a lease agreement."
+                        message = "Approve a rental application or select an available unit in the Units tab to create a lease agreement.",
+                        art = EmptyStateArt.PORTFOLIO
                     )
                 }
             } else {
@@ -2114,8 +2148,9 @@ private fun LeasesTab(
                         }
                         Card(
                             shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

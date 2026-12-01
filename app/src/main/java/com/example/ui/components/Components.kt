@@ -124,6 +124,7 @@ fun StatusPill(
     }
     Surface(
         color = bg,
+        border = BorderStroke(0.5.dp, fg.copy(alpha = if (isDark) 0.30f else 0.20f)),
         shape = RoundedCornerShape(999.dp),
         modifier = modifier
     ) {
@@ -150,8 +151,8 @@ fun RentFlowKpiCard(
 ) {
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .then(if (onClick != null) Modifier.minimumInteractiveComponentSize().clickable { onClick() } else Modifier)
@@ -176,7 +177,7 @@ fun RentFlowKpiCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(accentColor.copy(alpha = 0.14f))
                 ) {
@@ -243,6 +244,13 @@ fun SectionHeader(
     }
 }
 
+enum class EmptyStateArt(val drawableResId: Int) {
+    WELCOME(R.drawable.img_onboarding_welcome),
+    PORTFOLIO(R.drawable.img_empty_portfolio),
+    PAYMENTS(R.drawable.img_empty_payments),
+    REPAIRS(R.drawable.img_empty_repairs)
+}
+
 @Composable
 fun EmptyStateCard(
     title: String,
@@ -250,12 +258,13 @@ fun EmptyStateCard(
     ctaLabel: String? = null,
     onCtaClick: (() -> Unit)? = null,
     showIllustration: Boolean = true,
+    art: EmptyStateArt = EmptyStateArt.WELCOME,
     modifier: Modifier = Modifier
 ) {
     Card(
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -265,15 +274,23 @@ fun EmptyStateCard(
             modifier = Modifier.padding(24.dp)
         ) {
             if (showIllustration) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_onboarding_welcome),
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, translucentCardBorder()),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp)
-                        .clip(MaterialTheme.shapes.medium)
-                )
+                        .height(156.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = art.drawableResId),
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(156.dp)
+                            .testTag("empty_state_art_${art.name.lowercase()}")
+                    )
+                }
             }
             Text(
                 text = title,
@@ -464,8 +481,8 @@ fun AiInsightCard(
             if (!streamingOrFinalText.isNullOrBlank()) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    color = translucentCardSurfaceColor(),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -495,8 +512,8 @@ fun GuidedOnboardingCard(
     val isDark = LocalIsDarkTheme.current
     Card(
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -599,8 +616,8 @@ fun OccupancyDonutChart(
     val occupiedColor = MaterialTheme.colorScheme.secondary
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -682,8 +699,8 @@ fun IncomeExpenseBarChart(
     val incomeColor = MaterialTheme.colorScheme.secondary
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier.fillMaxWidth()
     ) {

@@ -1,11 +1,11 @@
 package com.example.data.notifications
 
 import android.content.Context
-import android.util.Log
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.security.AppLog
 import com.example.domain.model.FcmDeviceToken
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
@@ -47,7 +47,7 @@ class FcmTokenRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "FCM token sync skipped/failed: ${e.message}")
+            AppLog.w(TAG, "FCM token sync skipped/failed", e)
             Result.failure(e)
         }
     }
@@ -147,7 +147,7 @@ class FcmTokenRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Could not remove FCM token on sign-out: ${e.message}")
+            AppLog.w(TAG, "Could not remove FCM token on sign-out", e)
         }
     }
 

@@ -1,7 +1,7 @@
 package com.example.data.ai
 
 import android.graphics.Bitmap
-import android.util.Log
+import com.example.data.security.AppLog
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.PortfolioSummary
 import com.example.domain.model.DocumentType
@@ -222,12 +222,12 @@ class AiAssistantRepository {
                 ?: return Result.failure(IllegalStateException("AI returned an empty triage response."))
             Result.success(parseMaintenanceTriageJson(jsonText))
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Maintenance triage timed out", e)
+            AppLog.e(TAG, "Maintenance triage timed out", e)
             Result.failure(IllegalStateException("AI triage timed out after 60 seconds. Please try again.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Maintenance triage failed", e)
+            AppLog.e(TAG, "Maintenance triage failed", e)
             Result.failure(IllegalStateException(e.localizedMessage ?: "AI triage failed.", e))
         }
     }
@@ -265,12 +265,12 @@ class AiAssistantRepository {
                 ?: return Result.failure(IllegalStateException("AI returned an empty document extraction response."))
             Result.success(parseDocumentOcrJson(jsonText, hintType))
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Document OCR timed out", e)
+            AppLog.e(TAG, "Document OCR timed out", e)
             Result.failure(IllegalStateException("Document extraction timed out after 60 seconds. Please try again.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Document OCR failed", e)
+            AppLog.e(TAG, "Document OCR failed", e)
             Result.failure(IllegalStateException(e.localizedMessage ?: "Smart extraction failed.", e))
         } finally {
             if (scaledBitmap !== bitmap) {
@@ -303,12 +303,12 @@ class AiAssistantRepository {
                 emit(AiTaskState.Error("Gemini returned an empty response. Please try again."))
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "AI streaming timed out", e)
+            AppLog.e(TAG, "AI streaming timed out", e)
             emit(AiTaskState.Error(timeoutMessage))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "AI streaming failed", e)
+            AppLog.e(TAG, "AI streaming failed", e)
             emit(AiTaskState.Error(e.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackError))
         }
     }

@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,6 +32,8 @@ import com.example.data.repository.ThemePreferencesRepository
 import com.example.data.security.BiometricAuthHelper
 import com.example.data.security.BiometricAvailability
 import com.example.ui.RentFlowApp
+import com.example.ui.components.ProvideSensitiveScreenController
+import com.example.ui.components.SensitiveScreenController
 import com.example.ui.theme.RentFlowTheme
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.launch
@@ -54,12 +57,23 @@ class MainActivity : FragmentActivity() {
             val securityPrefs by securityRepo.securityPreferences.collectAsStateWithLifecycle(initialValue = SecurityPreferences())
             val scope = rememberCoroutineScope()
             val lifecycleOwner = LocalLifecycleOwner.current
+            val sensitiveScreenController = remember { SensitiveScreenController() }
 
             var isAppLocked by remember { mutableStateOf(false) }
             var lockError by remember { mutableStateOf<String?>(null) }
             var evaluatedColdStartLock by remember { mutableStateOf(false) }
             var wentToBackground by remember { mutableStateOf(false) }
             val biometricAvailability = remember { BiometricAuthHelper.checkAvailability(this@MainActivity) }
+
+            val shouldSecureWindow = isAppLocked ||
+                (securityPrefs.screenPrivacyEnabled && sensitiveScreenController.isSensitiveActive)
+            SideEffect {
+                if (shouldSecureWindow) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             LaunchedEffect(securityPrefs.biometricLockEnabled) {
                 if (!evaluatedColdStartLock && securityPrefs.biometricLockEnabled) {
@@ -113,69 +127,74 @@ class MainActivity : FragmentActivity() {
                 )
             }
             RentFlowTheme(darkTheme = darkTheme) {
-                RentFlowApp(
-                    currentTheme = themeMode,
-                    onThemeChange = { mode ->
-                        scope.launch { themeRepo.setThemeMode(mode) }
-                    },
-                    pendingPushDeepLink = pendingPushDeepLink,
-                    onConsumePushDeepLink = { pendingPushDeepLink = null },
-                    pendingSharedSmsText = pendingSharedSmsText,
-                    onConsumeSharedSms = { pendingSharedSmsText = null },
-                    securityPrefs = securityPrefs,
-                    biometricAvailability = biometricAvailability,
-                    isAppLocked = isAppLocked,
-                    lockError = lockError,
-                    onUnlockRequested = {
-                        BiometricAuthHelper.authenticate(
-                            activity = this@MainActivity,
-                            onSuccess = {
-                                isAppLocked = false
-                                lockError = null
-                                scope.launch { securityRepo.clearBackgroundTimestamp() }
-                            },
-                            onError = { err ->
-                                lockError = err
-                            }
-                        )
-                    },
-                    onToggleBiometricLock = { enabled ->
-                        if (!enabled) {
-                            isAppLocked = false
-                            lockError = null
-                            scope.launch {
-                                securityRepo.setBiometricLockEnabled(false)
-                                securityRepo.clearBackgroundTimestamp()
-                            }
-                        } else if (biometricAvailability != BiometricAvailability.AVAILABLE) {
-                            lockError = "Set up a screen lock PIN or fingerprint in Android Settings first."
-                        } else {
+                ProvideSensitiveScreenController(sensitiveScreenController) {
+                    RentFlowApp(
+                        currentTheme = themeMode,
+                        onThemeChange = { mode ->
+                            scope.launch { themeRepo.setThemeMode(mode) }
+                        },
+                        pendingPushDeepLink = pendingPushDeepLink,
+                        onConsumePushDeepLink = { pendingPushDeepLink = null },
+                        pendingSharedSmsText = pendingSharedSmsText,
+                        onConsumeSharedSms = { pendingSharedSmsText = null },
+                        securityPrefs = securityPrefs,
+                        biometricAvailability = biometricAvailability,
+                        isAppLocked = isAppLocked,
+                        lockError = lockError,
+                        onUnlockRequested = {
                             BiometricAuthHelper.authenticate(
                                 activity = this@MainActivity,
-                                title = "Enable RentFlow App Lock",
-                                subtitle = "Verify your identity to protect your account",
                                 onSuccess = {
+                                    isAppLocked = false
                                     lockError = null
-                                    scope.launch {
-                                        securityRepo.setBiometricLockEnabled(true)
-                                        securityRepo.clearBackgroundTimestamp()
-                                    }
+                                    scope.launch { securityRepo.clearBackgroundTimestamp() }
                                 },
                                 onError = { err ->
                                     lockError = err
                                 }
                             )
+                        },
+                        onToggleBiometricLock = { enabled ->
+                            if (!enabled) {
+                                isAppLocked = false
+                                lockError = null
+                                scope.launch {
+                                    securityRepo.setBiometricLockEnabled(false)
+                                    securityRepo.clearBackgroundTimestamp()
+                                }
+                            } else if (biometricAvailability != BiometricAvailability.AVAILABLE) {
+                                lockError = "Set up a screen lock PIN or fingerprint in Android Settings first."
+                            } else {
+                                BiometricAuthHelper.authenticate(
+                                    activity = this@MainActivity,
+                                    title = "Enable RentFlow App Lock",
+                                    subtitle = "Verify your identity to protect your account",
+                                    onSuccess = {
+                                        lockError = null
+                                        scope.launch {
+                                            securityRepo.setBiometricLockEnabled(true)
+                                            securityRepo.clearBackgroundTimestamp()
+                                        }
+                                    },
+                                    onError = { err ->
+                                        lockError = err
+                                    }
+                                )
+                            }
+                        },
+                        onToggleScreenPrivacy = { enabled ->
+                            scope.launch { securityRepo.setScreenPrivacyEnabled(enabled) }
+                        },
+                        onSessionTimeoutChange = { minutes ->
+                            scope.launch { securityRepo.setSessionTimeoutMinutes(minutes) }
+                        },
+                        onClearAppLockOnSignOut = {
+                            isAppLocked = false
+                            lockError = null
+                            scope.launch { securityRepo.clearBackgroundTimestamp() }
                         }
-                    },
-                    onSessionTimeoutChange = { minutes ->
-                        scope.launch { securityRepo.setSessionTimeoutMinutes(minutes) }
-                    },
-                    onClearAppLockOnSignOut = {
-                        isAppLocked = false
-                        lockError = null
-                        scope.launch { securityRepo.clearBackgroundTimestamp() }
-                    }
-                )
+                    )
+                }
             }
         }
     }
@@ -196,6 +215,11 @@ class MainActivity : FragmentActivity() {
         if (intent?.action != Intent.ACTION_SEND) return null
         val type = intent.type ?: return null
         if (!type.startsWith("text/")) return null
-        return intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }
+        val raw = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+        val sanitized = raw
+            .replace(Regex("""[\p{Cntrl}&&[^\r\n\t]]"""), "")
+            .trim()
+            .take(2000)
+        return sanitized.takeIf { it.isNotBlank() }
     }
 }

@@ -9,10 +9,10 @@ import android.location.Address
 import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
-import android.util.Log
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
+import com.example.data.security.AppLog
 import com.example.domain.location.BuildingLocationResolver
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
@@ -84,7 +84,7 @@ class MapsSearchHelper(private val context: Context) {
             }
             Places.createClient(appContext)
         }.onFailure {
-            Log.w(TAG, "Places SDK unavailable, using Geocoder/preset fallback", it)
+            AppLog.w(TAG, "Places SDK unavailable, using Geocoder/preset fallback", it)
         }.getOrNull()
     }
 
@@ -141,7 +141,7 @@ class MapsSearchHelper(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Places autocomplete query failed: ${e.message}")
+            AppLog.w(TAG, "Places autocomplete query failed", e)
             emptyList()
         }
     }
@@ -233,7 +233,7 @@ class MapsSearchHelper(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "FetchPlace failed: ${e.message}")
+            AppLog.w(TAG, "FetchPlace failed", e)
             null
         }
     }

@@ -50,12 +50,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +103,7 @@ import com.example.ui.components.CriticalActionConfirmationDialog
 import com.example.ui.components.DocumentScannerModal
 import com.example.ui.components.DocumentVaultDialog
 import com.example.ui.components.DocumentVaultTab
+import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.IssueDraftInvoiceDialog
@@ -111,8 +112,12 @@ import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.PendingScanPayload
 import com.example.ui.components.PillTone
 import com.example.ui.components.RecurringScheduleEditorDialog
+import com.example.ui.components.RentFlowFrostedTabRow
+import com.example.ui.components.SensitiveScreenScopeEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WaiveLateFeeDialog
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
@@ -150,8 +155,14 @@ fun LandlordFinanceScreen(
     onOpenMpesaReconcile: () -> Unit = {},
     onStageMpesaSmsText: (String, () -> Unit) -> Unit = { _, onDone -> onDone() },
     isRecentlyAuthenticated: () -> Boolean = { true },
-    onReauthenticate: suspend (Context) -> Result<Unit> = { Result.success(Unit) }
+    onReauthenticate: suspend (Context) -> Result<Unit> = { Result.success(Unit) },
+    initialTab: Int = 0,
+    openRecordPaymentImmediately: Boolean = false,
+    onConsumeRecordPaymentTrigger: () -> Unit = {},
+    openRecordExpenseImmediately: Boolean = false,
+    onConsumeRecordExpenseTrigger: () -> Unit = {}
 ) {
+    SensitiveScreenScopeEffect()
     val invoicesState by viewModel.invoices.collectAsStateWithLifecycle()
     val schedulesState by viewModel.recurringSchedules.collectAsStateWithLifecycle()
     val paymentsState by viewModel.payments.collectAsStateWithLifecycle()
@@ -160,6 +171,7 @@ fun LandlordFinanceScreen(
     val propertiesState by viewModel.properties.collectAsStateWithLifecycle()
     val unitsState by viewModel.units.collectAsStateWithLifecycle()
     val scannedDocsState by viewModel.scannedDocuments.collectAsStateWithLifecycle()
+    val activeAnnotationsState by viewModel.activeDocumentAnnotations.collectAsStateWithLifecycle()
     val paymentReceiptsState by viewModel.paymentReceipts.collectAsStateWithLifecycle()
     val scanOcrState by viewModel.scanOcrState.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
@@ -177,11 +189,28 @@ fun LandlordFinanceScreen(
     val properties = (propertiesState as? UiState.Success)?.data ?: emptyList()
     val units = (unitsState as? UiState.Success)?.data ?: emptyList()
     val scannedDocuments = (scannedDocsState as? UiState.Success)?.data ?: emptyList()
+    val activeAnnotations = (activeAnnotationsState as? UiState.Success)?.data ?: emptyList()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var showGenerateInvoiceDialog by remember { mutableStateOf(false) }
     var showRecordPaymentDialog by remember { mutableStateOf(false) }
     var showRecordExpenseDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openRecordPaymentImmediately) {
+        if (openRecordPaymentImmediately) {
+            selectedTab = 1
+            showRecordPaymentDialog = true
+            onConsumeRecordPaymentTrigger()
+        }
+    }
+
+    LaunchedEffect(openRecordExpenseImmediately) {
+        if (openRecordExpenseImmediately) {
+            selectedTab = 2
+            showRecordExpenseDialog = true
+            onConsumeRecordExpenseTrigger()
+        }
+    }
     var showFinanceVault by remember { mutableStateOf(false) }
     var unitForVaultScan by remember { mutableStateOf<RentalUnit?>(null) }
     var showQuickPasteMpesaDialog by remember { mutableStateOf(false) }
@@ -202,7 +231,7 @@ fun LandlordFinanceScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SecondaryTabRow(selectedTabIndex = selectedTab) {
+        RentFlowFrostedTabRow(selectedTabIndex = selectedTab) {
             tabs.forEachIndexed { idx, label ->
                 Tab(selected = selectedTab == idx, onClick = { selectedTab = idx }, text = { Text(label) })
             }
@@ -482,7 +511,27 @@ fun LandlordFinanceScreen(
             paymentReceipts = paymentReceipts,
             payments = payments,
             invoices = invoices,
-            initialTab = DocumentVaultTab.RECEIPTS
+            initialTab = DocumentVaultTab.RECEIPTS,
+            annotations = activeAnnotations,
+            authorUid = currentUser.userId,
+            authorName = currentUser.fullName,
+            authorRole = currentUser.activeRoleEnum(),
+            onActivePreviewDocChanged = { docId -> viewModel.setActiveAnnotatedDocument(docId) },
+            onCreateAnnotation = { annotation -> viewModel.createDocumentAnnotation(annotation) },
+            onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, participants ->
+                viewModel.updateDocumentAnnotation(existing, noteText, color, excerpt, visibility, participants)
+            },
+            onDeleteAnnotation = { annotation -> viewModel.deleteDocumentAnnotation(annotation.id) },
+            onBatchMoveAnnotations = { moves -> viewModel.batchMoveDocumentAnnotations(moves) },
+            onBatchRecolorAnnotations = { items, color ->
+                viewModel.batchRecolorDocumentAnnotations(items, color)
+            },
+            onBatchUpdateAnnotationVisibility = { items, visibility, participants ->
+                viewModel.batchUpdateDocumentAnnotationVisibility(items, visibility, participants)
+            },
+            onBatchDeleteAnnotations = { items ->
+                viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
+            }
         )
     }
 
@@ -879,7 +928,7 @@ private fun InvoicesTab(
                 val draftSchedCount = schedules.count { it.issueModeEnum() == RecurringIssueMode.DRAFT_FOR_REVIEW }
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth().testTag("auto_billing_card")
                 ) {
@@ -1039,7 +1088,8 @@ private fun InvoicesTab(
                             title = "No Rent Invoices Generated",
                             message = if (hasActiveLeases) "Tap 'Bill Month' to automatically generate KES invoices for all active leases." else "Create an active lease first to generate monthly invoices.",
                             ctaLabel = if (hasActiveLeases) "Generate Monthly Invoices" else null,
-                            onCtaClick = if (hasActiveLeases) onGenerateInvoices else null
+                            onCtaClick = if (hasActiveLeases) onGenerateInvoices else null,
+                            art = EmptyStateArt.PAYMENTS
                         )
                     }
                 } else {
@@ -1103,8 +1153,9 @@ private fun InvoicesTab(
                             }
                             Card(
                                 shape = MaterialTheme.shapes.medium,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                                border = BorderStroke(1.dp, translucentCardBorder()),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateContentSize()
@@ -1403,8 +1454,9 @@ private fun PaymentsTab(
             item {
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("landlord_selected_method_card")
@@ -1463,7 +1515,8 @@ private fun PaymentsTab(
                     item {
                         EmptyStateCard(
                             title = "No Payments Recorded",
-                            message = "Tenant M-Pesa/bank references and management-recorded payments appear here for verification and invoice allocation."
+                            message = "Tenant M-Pesa/bank references and management-recorded payments appear here for verification and invoice allocation.",
+                            art = EmptyStateArt.PAYMENTS
                         )
                     }
                 } else {
@@ -1548,8 +1601,9 @@ private fun PaymentsTab(
                             }
                             Card(
                                 shape = MaterialTheme.shapes.medium,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                                border = BorderStroke(1.dp, translucentCardBorder()),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1636,8 +1690,9 @@ fun KenyaMriTaxEstimateCard(grossCollectedCents: Long) {
     val estimatedTaxCents = MpesaSmsParser.computeKenyaMriTaxCents(grossCollectedCents)
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("kenya_mri_tax_card")
@@ -1727,15 +1782,17 @@ private fun ExpensesTab(
                     item {
                         EmptyStateCard(
                             title = "No Expenses Logged",
-                            message = "Track property maintenance, security, utilities, insurance, and management fees to compute true net rental income."
+                            message = "Track property maintenance, security, utilities, insurance, and management fees to compute true net rental income.",
+                            art = EmptyStateArt.PAYMENTS
                         )
                     }
                 } else {
                     items(expensesState.data, key = { it.id }) { exp ->
                         Card(
                             shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(

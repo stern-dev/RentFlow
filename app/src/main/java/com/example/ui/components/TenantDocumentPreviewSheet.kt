@@ -415,6 +415,7 @@ fun TenantDocumentPreviewSheet(
     onDownloadPdfOverride: ((DocumentPreviewRenderState.Ready) -> Unit)? = null,
     onSharePdfOverride: ((DocumentPreviewRenderState.Ready) -> Unit)? = null
 ) {
+    SensitiveScreenScopeEffect()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 

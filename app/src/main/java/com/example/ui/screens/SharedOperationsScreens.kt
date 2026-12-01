@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -38,13 +39,19 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.ReportProblem
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +65,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,18 +73,19 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,14 +93,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.ai.AiTaskState
 import com.example.data.notifications.NotificationHelper
 import com.example.data.repository.SecurityPreferences
 import com.example.data.repository.SessionTimeoutOption
 import com.example.data.repository.ThemeMode
 import com.example.data.security.BiometricAvailability
+import com.example.data.security.LocalCacheCleanupHelper
+import com.example.data.security.PersonalDataExporter
+import com.example.data.security.PrivacyRedaction
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.model.Announcement
 import com.example.domain.model.InviteStatus
@@ -100,19 +116,29 @@ import com.example.domain.model.Lease
 import com.example.domain.model.LeaseStatus
 import com.example.domain.model.MaintenanceRequest
 import com.example.domain.model.MaintenanceStatus
+import com.example.domain.model.MpesaReceipt
+import com.example.domain.model.Organization
 import com.example.domain.model.Property
 import com.example.domain.model.ReportedIssue
 import com.example.domain.model.RoleInvite
+import com.example.domain.model.SavedPaymentMethod
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.domain.security.PermissionPolicy
 import com.example.ui.components.CriticalActionConfirmationDialog
+import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.PillTone
+import com.example.ui.components.RentFlowFrostedTabRow
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SensitiveScreenScopeEffect
 import com.example.ui.components.StatusPill
+import com.example.ui.components.rememberShouldPlayDashboardEntrance
+import com.example.ui.components.staggeredDashboardEntrance
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.StatusInfoBg
@@ -122,13 +148,18 @@ import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.LandlordViewModel
 import com.example.ui.viewmodel.OperationsViewModel
 import com.example.ui.viewmodel.UiState
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LandlordOperationsScreen(
     landlordViewModel: LandlordViewModel,
     opsViewModel: OperationsViewModel,
-    currentUser: UserProfile
+    currentUser: UserProfile,
+    openCreateMaintenanceImmediately: Boolean = false,
+    onConsumeCreateMaintenanceTrigger: () -> Unit = {},
+    openAnnouncementImmediately: Boolean = false,
+    onConsumeAnnouncementTrigger: () -> Unit = {}
 ) {
     val maintState by landlordViewModel.maintenanceRequests.collectAsStateWithLifecycle()
     val propsState by landlordViewModel.properties.collectAsStateWithLifecycle()
@@ -160,8 +191,32 @@ fun LandlordOperationsScreen(
     var showAnnouncementDialog by remember { mutableStateOf(false) }
     var lightboxState by remember { mutableStateOf<PhotoLightboxState?>(null) }
 
+    LaunchedEffect(openCreateMaintenanceImmediately, unitsState, leasesState) {
+        if (openCreateMaintenanceImmediately) {
+            selectedTab = 0
+            if (unitTargets.isNotEmpty()) {
+                showCreateMaintDialog = true
+                onConsumeCreateMaintenanceTrigger()
+            } else if (unitsState !is UiState.Loading) {
+                onConsumeCreateMaintenanceTrigger()
+            }
+        }
+    }
+
+    LaunchedEffect(openAnnouncementImmediately, propsState) {
+        if (openAnnouncementImmediately) {
+            selectedTab = 1
+            if (properties.any { !it.archived }) {
+                showAnnouncementDialog = true
+                onConsumeAnnouncementTrigger()
+            } else if (propsState !is UiState.Loading) {
+                onConsumeAnnouncementTrigger()
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        SecondaryTabRow(selectedTabIndex = selectedTab) {
+        RentFlowFrostedTabRow(selectedTabIndex = selectedTab) {
             Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Repairs") })
             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Notices") })
             Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Messages") })
@@ -224,7 +279,8 @@ fun LandlordOperationsScreen(
                                     title = "No Maintenance Tickets",
                                     message = "Tenant or management repair requests linked to your rental units appear here for assignment and cost tracking.",
                                     ctaLabel = if (unitTargets.isNotEmpty()) "Log Unit Ticket" else null,
-                                    onCtaClick = if (unitTargets.isNotEmpty()) { { showCreateMaintDialog = true } } else null
+                                    onCtaClick = if (unitTargets.isNotEmpty()) { { showCreateMaintDialog = true } } else null,
+                                    art = EmptyStateArt.REPAIRS
                                 )
                             }
                         } else if (filtered.isEmpty()) {
@@ -384,8 +440,9 @@ fun LandlordOperationsScreen(
 private fun AnnouncementCard(ann: Announcement) {
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -401,50 +458,92 @@ private fun AnnouncementCard(ann: Announcement) {
 
 @Composable
 fun StaffMaintenanceQueueScreen(
-    opsViewModel: OperationsViewModel
+    opsViewModel: OperationsViewModel,
+    openNextTaskImmediately: Boolean = false,
+    onConsumeNextTaskTrigger: () -> Unit = {},
+    onNoOpenTaskAvailable: () -> Unit = {}
 ) {
     val queueState by opsViewModel.staffMaintenanceQueue.collectAsStateWithLifecycle()
     var selectedTask by remember { mutableStateOf<MaintenanceRequest?>(null) }
     var lightboxState by remember { mutableStateOf<PhotoLightboxState?>(null) }
+    val playEntrance = rememberShouldPlayDashboardEntrance("staff_jobs")
+
+    LaunchedEffect(openNextTaskImmediately, queueState) {
+        if (openNextTaskImmediately) {
+            when (val st = queueState) {
+                is UiState.Success -> {
+                    val nextOpen = st.data.firstOrNull {
+                        it.statusEnum() !in listOf(MaintenanceStatus.COMPLETED, MaintenanceStatus.REJECTED)
+                    }
+                    if (nextOpen != null) {
+                        selectedTask = nextOpen
+                    } else {
+                        onNoOpenTaskAvailable()
+                    }
+                    onConsumeNextTaskTrigger()
+                }
+                is UiState.Error -> onConsumeNextTaskTrigger()
+                is UiState.Loading -> Unit
+            }
+        }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        item { SectionHeader("Assigned Maintenance Jobs") }
+        item {
+            SectionHeader(
+                title = "Assigned Maintenance Jobs",
+                modifier = Modifier.staggeredDashboardEntrance(index = 0, enabled = playEntrance)
+            )
+        }
         when (val st = queueState) {
-            is UiState.Loading -> item { LoadingStateBox("Loading assigned jobs...") }
-            is UiState.Error -> item { ErrorBannerCard(st.message) }
+            is UiState.Loading -> item {
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = 1, enabled = playEntrance)) {
+                    LoadingStateBox("Loading assigned jobs...")
+                }
+            }
+            is UiState.Error -> item {
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = 1, enabled = playEntrance)) {
+                    ErrorBannerCard(st.message)
+                }
+            }
             is UiState.Success -> {
                 if (st.data.isEmpty()) {
                     item {
-                        EmptyStateCard(
-                            title = "No Assigned Repair Tasks",
-                            message = "Share your RentFlow User ID from your Profile with a landlord/manager so they can assign property maintenance tickets to you."
-                        )
+                        Box(modifier = Modifier.staggeredDashboardEntrance(index = 1, enabled = playEntrance)) {
+                            EmptyStateCard(
+                                title = "No Assigned Repair Tasks",
+                                message = "Share your RentFlow User ID from your Profile with a landlord/manager so they can assign property maintenance tickets to you.",
+                                art = EmptyStateArt.REPAIRS
+                            )
+                        }
                     }
                 } else {
-                    items(st.data, key = { it.id }) { req ->
-                        EnhancedMaintenanceCard(
-                            req = req,
-                            onPhotoClick = { idx ->
-                                lightboxState = PhotoLightboxState(req.title, req.imageRefs, idx)
-                            },
-                            actions = if (req.statusEnum() !in listOf(MaintenanceStatus.COMPLETED, MaintenanceStatus.REJECTED)) {
-                                {
-                                    Button(
-                                        onClick = { selectedTask = req },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                    ) {
-                                        Text("Update Repair Progress")
+                    itemsIndexed(st.data, key = { _, req -> req.id }) { idx, req ->
+                        Box(modifier = Modifier.staggeredDashboardEntrance(index = idx + 1, enabled = playEntrance)) {
+                            EnhancedMaintenanceCard(
+                                req = req,
+                                onPhotoClick = { photoIdx ->
+                                    lightboxState = PhotoLightboxState(req.title, req.imageRefs, photoIdx)
+                                },
+                                actions = if (req.statusEnum() !in listOf(MaintenanceStatus.COMPLETED, MaintenanceStatus.REJECTED)) {
+                                    {
+                                        Button(
+                                            onClick = { selectedTask = req },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        ) {
+                                            Text("Update Repair Progress")
+                                        }
                                     }
+                                } else {
+                                    null
                                 }
-                            } else {
-                                null
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -798,6 +897,7 @@ fun ConversationsScreen(
         }
     } else {
         Scaffold(
+            containerColor = Color.Transparent,
             floatingActionButton = {
                 FloatingActionButton(
                     onClick = { showNewConvDialog = true },
@@ -832,8 +932,9 @@ fun ConversationsScreen(
                             items(st.data, key = { it.id }) { conv ->
                                 Card(
                                     shape = MaterialTheme.shapes.medium,
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                                    border = BorderStroke(1.dp, translucentCardBorder()),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                                     modifier = Modifier.fillMaxWidth().clickable { opsViewModel.selectConversation(conv.id) }
                                 ) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -987,10 +1088,11 @@ fun PushNotificationPermissionCard(
             containerColor = if (hasPermission && anyAlertsEnabled) {
                 MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
             } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                translucentCardSurfaceColor()
             }
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("push_notification_status_card")
@@ -1089,9 +1191,10 @@ fun NotificationsScreen(opsViewModel: OperationsViewModel) {
                         Card(
                             shape = MaterialTheme.shapes.medium,
                             colors = CardDefaults.cardColors(
-                                containerColor = if (notif.read) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
+                                containerColor = if (notif.read) translucentCardSurfaceColor() else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f)
                             ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -1144,6 +1247,7 @@ fun ProfileSettingsScreen(
     securityPrefs: SecurityPreferences = SecurityPreferences(),
     biometricAvailability: BiometricAvailability = BiometricAvailability.AVAILABLE,
     onToggleBiometricLock: (Boolean) -> Unit = {},
+    onToggleScreenPrivacy: (Boolean) -> Unit = {},
     onSessionTimeoutChange: (Int) -> Unit = {},
     savedMethodsCount: Int = 0,
     onOpenPaymentMethods: (() -> Unit)? = null,
@@ -1152,14 +1256,25 @@ fun ProfileSettingsScreen(
     onToggleMpesaAutoCapture: ((Boolean) -> Unit)? = null,
     onOpenMpesaListenerSettings: () -> Unit = {},
     onOpenMpesaReconcile: (() -> Unit)? = null,
-    rentReminderScheduleSummary: String? = null
+    rentReminderScheduleSummary: String? = null,
+    onClearAllLocalStateAfterAccountDeletion: () -> Unit = {},
+    isRecentlyAuthenticated: () -> Boolean = { authViewModel.isRecentlySignedIn() },
+    onReauthenticateGoogle: suspend (Context) -> Result<Unit> = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
+    onReauthenticatePassword: suspend (String) -> Result<Unit> = { pwd -> authViewModel.verifyPasswordReauth(pwd) },
+    exportOrganizations: List<Organization> = emptyList(),
+    exportPaymentMethods: List<SavedPaymentMethod> = emptyList(),
+    exportMpesaReceipts: List<MpesaReceipt> = emptyList(),
+    exportLeases: List<Lease> = emptyList()
 ) {
+    SensitiveScreenScopeEffect()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val busy by authViewModel.busy.collectAsStateWithLifecycle()
 
     var fullName by remember(currentUser.fullName) { mutableStateOf(currentUser.fullName) }
     var phone by remember(currentUser.phoneNumber) { mutableStateOf(currentUser.phoneNumber ?: "+254") }
     var idNumber by remember(currentUser.idNumber) { mutableStateOf(currentUser.idNumber ?: "") }
+    var showIdNumber by remember(currentUser.userId) { mutableStateOf(false) }
     var emergencyName by remember(currentUser.emergencyContactName) { mutableStateOf(currentUser.emergencyContactName ?: "") }
     var emergencyPhone by remember(currentUser.emergencyContactPhone) { mutableStateOf(currentUser.emergencyContactPhone ?: "") }
     var notifyRent by remember(currentUser.notifyRentDue) { mutableStateOf(currentUser.notifyRentDue) }
@@ -1167,12 +1282,60 @@ fun ProfileSettingsScreen(
     var notifyAnn by remember(currentUser.notifyAnnouncements) { mutableStateOf(currentUser.notifyAnnouncements) }
 
     var showReportIssueDialog by remember { mutableStateOf(false) }
+    var showPrivacySummaryDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var cacheRefreshNonce by remember { mutableIntStateOf(0) }
+    var isExportingData by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { showIdNumber = false }
+    }
+
+    val reclaimableCacheBytes = remember(cacheRefreshNonce) {
+        LocalCacheCleanupHelper.calculateReclaimableCacheBytes(context)
+    }
+
+    val exportDataLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { targetUri ->
+        if (targetUri == null) {
+            isExportingData = false
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            isExportingData = true
+            val json = PersonalDataExporter.buildPersonalDataExportJson(
+                profile = currentUser,
+                organizations = exportOrganizations,
+                paymentMethods = exportPaymentMethods,
+                mpesaReceipts = exportMpesaReceipts,
+                leases = exportLeases
+            )
+            PersonalDataExporter.writeExportJsonToUri(context, targetUri, json).fold(
+                onSuccess = {
+                    Toast.makeText(context, "Personal data export saved.", Toast.LENGTH_SHORT).show()
+                },
+                onFailure = { err ->
+                    Toast.makeText(
+                        context,
+                        err.localizedMessage ?: "Failed to export personal data.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            )
+            isExportingData = false
+            cacheRefreshNonce += 1
+        }
+    }
 
     val availableRoles = remember(currentUser.roles, authViewModel.isBootstrappedAdmin) {
         PermissionPolicy.assignableRolesForProfile(currentUser, authViewModel.isBootstrappedAdmin)
     }
     val pendingInvites = remember(incomingInvites) {
         incomingInvites.filter { it.statusEnum() == InviteStatus.PENDING }
+    }
+    val hasActiveLandlordLeases = remember(exportLeases, currentUser.userId) {
+        exportLeases.any { it.ownerUid == currentUser.userId && it.statusEnum() == LeaseStatus.ACTIVE }
     }
 
     LazyColumn(
@@ -1183,8 +1346,9 @@ fun ProfileSettingsScreen(
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1216,8 +1380,9 @@ fun ProfileSettingsScreen(
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1295,8 +1460,9 @@ fun ProfileSettingsScreen(
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1319,6 +1485,7 @@ fun ProfileSettingsScreen(
                 securityPrefs = securityPrefs,
                 biometricAvailability = biometricAvailability,
                 onToggleBiometricLock = onToggleBiometricLock,
+                onToggleScreenPrivacy = onToggleScreenPrivacy,
                 onSessionTimeoutChange = onSessionTimeoutChange
             )
         }
@@ -1327,8 +1494,9 @@ fun ProfileSettingsScreen(
             item {
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1405,15 +1573,41 @@ fun ProfileSettingsScreen(
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Personal & Emergency Info", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Kenyan Phone (+254...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = idNumber, onValueChange = { idNumber = it }, label = { Text("National ID / Passport (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = idNumber,
+                        onValueChange = { idNumber = it },
+                        label = { Text("National ID / Passport (Optional)") },
+                        singleLine = true,
+                        visualTransformation = if (showIdNumber) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showIdNumber = !showIdNumber },
+                                modifier = Modifier.size(48.dp).testTag("toggle_id_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showIdNumber) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = stringResource(
+                                        if (showIdNumber) R.string.privacy_id_hide_desc else R.string.privacy_id_reveal_desc
+                                    )
+                                )
+                            }
+                        },
+                        supportingText = if (idNumber.isNotBlank() && !showIdNumber) {
+                            { Text("Masked on screen: ${PrivacyRedaction.maskIdNumber(idNumber)}") }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("profile_id_number_input")
+                    )
                     OutlinedTextField(value = emergencyName, onValueChange = { emergencyName = it }, label = { Text("Emergency Contact Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = emergencyPhone, onValueChange = { emergencyPhone = it }, label = { Text("Emergency Contact Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
@@ -1476,6 +1670,30 @@ fun ProfileSettingsScreen(
         }
 
         item {
+            DataPrivacyControlsCard(
+                reclaimableCacheBytes = reclaimableCacheBytes,
+                isExporting = isExportingData,
+                isBusy = busy,
+                onOpenPrivacySummary = { showPrivacySummaryDialog = true },
+                onClearCache = {
+                    val deletedCount = LocalCacheCleanupHelper.clearSensitiveLocalCaches(context)
+                    cacheRefreshNonce += 1
+                    val msg = if (deletedCount > 0) {
+                        "Cleared cached documents and exports."
+                    } else {
+                        "No cached previews or exports to clear."
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                },
+                onExportData = {
+                    isExportingData = true
+                    exportDataLauncher.launch(PersonalDataExporter.suggestedExportFileName())
+                },
+                onOpenDeleteAccount = { showDeleteAccountDialog = true }
+            )
+        }
+
+        item {
             OutlinedButton(
                 onClick = { showReportIssueDialog = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -1497,6 +1715,34 @@ fun ProfileSettingsScreen(
                 Text("Sign Out")
             }
         }
+    }
+
+    if (showPrivacySummaryDialog) {
+        PrivacySummaryDialog(
+            onDismiss = { showPrivacySummaryDialog = false }
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        DeleteAccountConfirmationDialog(
+            hasActiveLandlordLeases = hasActiveLandlordLeases,
+            requiresPasswordReauth = authViewModel.usesPasswordAuthOnly() && !isRecentlyAuthenticated(),
+            isRecentlyAuthenticated = isRecentlyAuthenticated,
+            onReauthenticateGoogle = { onReauthenticateGoogle(context) },
+            onReauthenticatePassword = onReauthenticatePassword,
+            isBusy = busy,
+            onDismiss = { showDeleteAccountDialog = false },
+            onConfirmDelete = { onError ->
+                authViewModel.deleteAccount(
+                    context = context,
+                    onSuccess = {
+                        showDeleteAccountDialog = false
+                        onClearAllLocalStateAfterAccountDeletion()
+                    },
+                    onError = onError
+                )
+            }
+        )
     }
 
     if (showReportIssueDialog) {
@@ -1542,6 +1788,7 @@ fun AppSecurityPrivacyCard(
     securityPrefs: SecurityPreferences,
     biometricAvailability: BiometricAvailability,
     onToggleBiometricLock: (Boolean) -> Unit,
+    onToggleScreenPrivacy: (Boolean) -> Unit = {},
     onSessionTimeoutChange: (Int) -> Unit
 ) {
     val canEnableBiometric = biometricAvailability == BiometricAvailability.AVAILABLE
@@ -1554,8 +1801,9 @@ fun AppSecurityPrivacyCard(
 
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("security_privacy_card")
@@ -1611,8 +1859,335 @@ fun AppSecurityPrivacyCard(
                     )
                 }
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.security_screen_privacy_title),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = stringResource(R.string.security_screen_privacy_subtitle),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = securityPrefs.screenPrivacyEnabled,
+                    onCheckedChange = onToggleScreenPrivacy,
+                    modifier = Modifier.testTag("switch_screen_privacy")
+                )
+            }
         }
     }
+}
+
+@Composable
+fun DataPrivacyControlsCard(
+    reclaimableCacheBytes: Long,
+    isExporting: Boolean,
+    isBusy: Boolean,
+    onOpenPrivacySummary: () -> Unit,
+    onClearCache: () -> Unit,
+    onExportData: () -> Unit,
+    onOpenDeleteAccount: () -> Unit
+) {
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("privacy_data_controls_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+                Text(stringResource(R.string.privacy_controls_title), style = MaterialTheme.typography.titleMedium)
+            }
+
+            OutlinedButton(
+                onClick = onOpenPrivacySummary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("privacy_summary_button")
+            ) {
+                Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.privacy_summary_button))
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(stringResource(R.string.privacy_cache_label), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "${LocalCacheCleanupHelper.formatByteSize(reclaimableCacheBytes)} • Auto-cleared on sign-out",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("privacy_cache_size_text")
+                    )
+                }
+                OutlinedButton(
+                    onClick = onClearCache,
+                    enabled = !isBusy && !isExporting,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("clear_cache_button")
+                ) {
+                    Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.privacy_clear_cache_button))
+                }
+            }
+
+            OutlinedButton(
+                onClick = onExportData,
+                enabled = !isBusy && !isExporting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("export_personal_data_button")
+            ) {
+                if (isExporting) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Preparing Export...")
+                } else {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.privacy_export_data_button))
+                }
+            }
+
+            OutlinedButton(
+                onClick = onOpenDeleteAccount,
+                enabled = !isBusy && !isExporting,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
+                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("delete_account_button")
+            ) {
+                Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.privacy_delete_account_button))
+            }
+        }
+    }
+}
+
+@Composable
+fun PrivacySummaryDialog(
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("privacy_summary_dialog"),
+        title = { Text(stringResource(R.string.privacy_summary_title)) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                PrivacySummaryItem(
+                    title = "Profile & National ID",
+                    body = "Your name, phone, National ID/Passport (optional), and emergency contact are stored only under your verified account for lease verification. National IDs stay masked on screen unless you explicitly reveal them."
+                )
+                PrivacySummaryItem(
+                    title = "M-Pesa Payment Verification",
+                    body = "RentFlow uses optional Android Notification Access solely for Safaricom M-Pesa alerts (never READ_SMS). Wallet balance lines are stripped and counterparty phone digits are masked before storing snippets."
+                )
+                PrivacySummaryItem(
+                    title = "Documents, Camera & Location",
+                    body = "Document scanning and QR rent scanning use CameraX or the Android Photo Picker without broad storage access. Property pins are stored only when landlords explicitly pin a building."
+                )
+                PrivacySummaryItem(
+                    title = "Backups & Local Caches",
+                    body = "Security preferences, offline caches, and temporary PDF previews/exports are excluded from cloud backups and device-to-device transfers, and are wiped automatically on sign-out."
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+private fun PrivacySummaryItem(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun DeleteAccountConfirmationDialog(
+    hasActiveLandlordLeases: Boolean,
+    requiresPasswordReauth: Boolean,
+    isRecentlyAuthenticated: () -> Boolean,
+    onReauthenticateGoogle: suspend () -> Result<Unit>,
+    onReauthenticatePassword: suspend (String) -> Result<Unit>,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmDelete: ((String) -> Unit) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var typedConfirm by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isProcessing by remember { mutableStateOf(false) }
+
+    val canSubmit = !isBusy &&
+        !isProcessing &&
+        typedConfirm.trim() == "DELETE" &&
+        (!requiresPasswordReauth || password.isNotBlank())
+
+    AlertDialog(
+        onDismissRequest = { if (!isProcessing && !isBusy) onDismiss() },
+        modifier = Modifier.testTag("delete_account_dialog"),
+        title = {
+            Text(
+                text = stringResource(R.string.privacy_delete_account_title),
+                color = StatusError
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = stringResource(R.string.privacy_delete_account_body),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (hasActiveLandlordLeases) {
+                    Surface(
+                        color = StatusError.copy(alpha = 0.1f),
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, StatusError.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "You currently have active tenant leases under your landlord account. Terminate or settle active leases before deleting your account.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusError,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    ErrorBannerCard(errorMessage!!)
+                }
+                OutlinedTextField(
+                    value = typedConfirm,
+                    onValueChange = {
+                        typedConfirm = it
+                        errorMessage = null
+                    },
+                    label = { Text(stringResource(R.string.privacy_delete_confirm_label)) },
+                    placeholder = { Text("DELETE") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("delete_account_confirm_input")
+                )
+                if (requiresPasswordReauth) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            errorMessage = null
+                        },
+                        label = { Text("Current Account Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_account_password_input")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    scope.launch {
+                        isProcessing = true
+                        errorMessage = null
+                        val reauthResult = if (isRecentlyAuthenticated()) {
+                            Result.success(Unit)
+                        } else if (requiresPasswordReauth) {
+                            onReauthenticatePassword(password)
+                        } else {
+                            onReauthenticateGoogle()
+                        }
+                        if (reauthResult.isFailure) {
+                            isProcessing = false
+                            errorMessage = reauthResult.exceptionOrNull()?.localizedMessage
+                                ?: "Please verify your credentials before deleting your account."
+                            return@launch
+                        }
+                        onConfirmDelete { err ->
+                            isProcessing = false
+                            errorMessage = err
+                        }
+                    }
+                },
+                enabled = canSubmit,
+                colors = ButtonDefaults.buttonColors(containerColor = StatusError),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_delete_account_button")
+            ) {
+                if (isProcessing || isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onError
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(stringResource(R.string.privacy_delete_account_button))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isProcessing && !isBusy,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -1622,7 +2197,9 @@ fun AdminPortalScreen(
     initialSection: Int = 0,
     actorName: String = "Administrator",
     isRecentlyAuthenticated: () -> Boolean = { true },
-    onReauthenticate: suspend (Context) -> Result<Unit> = { Result.success(Unit) }
+    onReauthenticate: suspend (Context) -> Result<Unit> = { Result.success(Unit) },
+    requestedTab: Int? = null,
+    onConsumeRequestedTab: () -> Unit = {}
 ) {
     val usersState by adminViewModel.users.collectAsStateWithLifecycle()
     val orgsState by adminViewModel.organizations.collectAsStateWithLifecycle()
@@ -1630,6 +2207,12 @@ fun AdminPortalScreen(
     val logsState by adminViewModel.auditLogs.collectAsStateWithLifecycle()
 
     var selectedTab by remember(initialSection) { mutableIntStateOf(initialSection.coerceIn(0, 3)) }
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            selectedTab = requestedTab.coerceIn(0, 3)
+            onConsumeRequestedTab()
+        }
+    }
     var issueToResolve by remember { mutableStateOf<ReportedIssue?>(null) }
     var userForRoleEdit by remember { mutableStateOf<UserProfile?>(null) }
     var pendingRoleGrant by remember { mutableStateOf<Pair<UserProfile, List<UserRole>>?>(null) }
@@ -1646,8 +2229,10 @@ fun AdminPortalScreen(
         return
     }
 
+    val playEntrance = rememberShouldPlayDashboardEntrance("admin_hub")
+
     Column(modifier = Modifier.fillMaxSize()) {
-        SecondaryTabRow(selectedTabIndex = selectedTab) {
+        RentFlowFrostedTabRow(selectedTabIndex = selectedTab) {
             Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Users") })
             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Orgs") })
             Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Issues") })
@@ -1659,8 +2244,15 @@ fun AdminPortalScreen(
                 when (val st = usersState) {
                     is UiState.Loading -> item { LoadingStateBox("Loading users...") }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
-                    is UiState.Success -> items(st.data, key = { it.userId }) { user ->
-                        Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                    is UiState.Success -> itemsIndexed(st.data, key = { _, user -> user.userId }) { idx, user ->
+                        Card(
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .staggeredDashboardEntrance(index = idx, enabled = playEntrance)
+                        ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -1706,8 +2298,15 @@ fun AdminPortalScreen(
                 when (val st = orgsState) {
                     is UiState.Loading -> item { LoadingStateBox("Loading organizations...") }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
-                    is UiState.Success -> items(st.data, key = { it.id }) { org ->
-                        Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                    is UiState.Success -> itemsIndexed(st.data, key = { _, org -> org.id }) { idx, org ->
+                        Card(
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .staggeredDashboardEntrance(index = idx, enabled = playEntrance)
+                        ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1773,14 +2372,21 @@ fun AdminPortalScreen(
                         if (st.data.isEmpty()) {
                             item { EmptyStateCard("No Reported Issues", "Platform support and dispute tickets submitted by users appear here.") }
                         } else {
-                            items(st.data, key = { it.id }) { issue ->
+                            itemsIndexed(st.data, key = { _, issue -> issue.id }) { idx, issue ->
                                 val tone = when (issue.statusEnum()) {
                                     IssueStatus.RESOLVED -> PillTone.SUCCESS
                                     IssueStatus.INVESTIGATING -> PillTone.WARNING
                                     IssueStatus.OPEN -> PillTone.ERROR
                                 }
                                 val isScamReport = issue.category.equals("LISTING_SCAM", ignoreCase = true)
-                                Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                                Card(
+                                    shape = MaterialTheme.shapes.medium,
+                                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                                    border = BorderStroke(1.dp, translucentCardBorder()),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .staggeredDashboardEntrance(index = idx, enabled = playEntrance)
+                                ) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                             Text(issue.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -1809,8 +2415,15 @@ fun AdminPortalScreen(
                 when (val st = logsState) {
                     is UiState.Loading -> item { LoadingStateBox("Loading audit trail...") }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
-                    is UiState.Success -> items(st.data, key = { it.id }) { log ->
-                        Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                    is UiState.Success -> itemsIndexed(st.data, key = { _, log -> log.id }) { idx, log ->
+                        Card(
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                            border = BorderStroke(1.dp, translucentCardBorder()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .staggeredDashboardEntrance(index = idx, enabled = playEntrance)
+                        ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("${log.action} • ${log.entityType}", style = MaterialTheme.typography.titleSmall)
                                 Text(log.details, style = MaterialTheme.typography.bodySmall)

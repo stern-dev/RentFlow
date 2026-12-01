@@ -1,5 +1,6 @@
 package com.example.domain.finance
 
+import com.example.data.security.PrivacyRedaction
 import com.example.domain.model.MpesaReceiptDirection
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -120,7 +121,7 @@ object MpesaSmsParser {
         }
 
         val parsedTimestampMs = parseSafaricomTimestamp(trimmed) ?: nowMs
-        val normalizedSnippet = trimmed.replace(Regex("\\s+"), " ").take(220)
+        val normalizedSnippet = PrivacyRedaction.sanitizeMpesaSnippet(trimmed)
 
         return ParsedMpesaSms(
             transactionCode = code,

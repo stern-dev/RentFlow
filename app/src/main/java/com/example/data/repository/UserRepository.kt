@@ -2,7 +2,6 @@ package com.example.data.repository
 
 import android.app.Activity
 import android.content.Context
-import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -14,6 +13,9 @@ import com.example.data.firebase.AuthSignInResult
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.notifications.FcmTokenRepository
+import com.example.data.notifications.RentReminderScheduler
+import com.example.data.security.AppLog
+import com.example.data.security.LocalCacheCleanupHelper
 import com.example.domain.model.UserProfile
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -26,6 +28,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
@@ -90,15 +93,15 @@ object AndroidGoogleCredentialGateway : GoogleCredentialGateway {
                 GoogleCredentialResult.NoCredential
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Silent Google Sign-In cancelled or dismissed: ${e.message}", e)
+            AppLog.w(TAG, "Silent Google Sign-In cancelled or dismissed", e)
             GoogleCredentialResult.Cancelled
         } catch (e: NoCredentialException) {
-            Log.d(TAG, "No saved authorized Google credentials available for silent sign-in.")
+            AppLog.d(TAG, "No saved authorized Google credentials available for silent sign-in.")
             GoogleCredentialResult.NoCredential
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Silent Google Sign-In unavailable: ${e.message}")
+            AppLog.w(TAG, "Silent Google Sign-In unavailable", e)
             GoogleCredentialResult.Error(e.localizedMessage ?: "Auto sign-in unavailable")
         }
     }
@@ -122,12 +125,12 @@ object AndroidGoogleCredentialGateway : GoogleCredentialGateway {
                 GoogleCredentialResult.Error("Unexpected credential type received")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
+            AppLog.w(TAG, "Google Sign-In cancelled or dismissed", e)
             GoogleCredentialResult.Cancelled
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Google Sign-In failed", e)
+            AppLog.e(TAG, "Google Sign-In failed", e)
             GoogleCredentialResult.Error(e.localizedMessage ?: "Google Sign-In failed")
         }
     }
@@ -271,7 +274,7 @@ class UserRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase Google credential sign-in failed", e)
+            AppLog.e(TAG, "Firebase Google credential sign-in failed", e)
             Result.failure(IllegalStateException(mapAuthException(e), e))
         }
     }
@@ -295,7 +298,7 @@ class UserRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Email/password sign-in failed", e)
+            AppLog.w(TAG, "Email/password sign-in failed", e)
             AuthSignInResult.Error(mapAuthException(e))
         }
     }
@@ -325,13 +328,13 @@ class UserRepository(
             runCatching {
                 user.sendEmailVerification().await()
             }.onFailure { err ->
-                Log.w(TAG, "Failed to dispatch initial verification email: ${err.message}")
+                AppLog.w(TAG, "Failed to dispatch initial verification email", err)
             }
             AuthSignInResult.Success
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Email/password registration failed", e)
+            AppLog.w(TAG, "Email/password registration failed", e)
             AuthSignInResult.Error(mapAuthException(e))
         }
     }
@@ -347,7 +350,7 @@ class UserRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Password reset failed", e)
+            AppLog.w(TAG, "Password reset failed", e)
             Result.failure(IllegalStateException(mapAuthException(e), e))
         }
     }
@@ -361,7 +364,7 @@ class UserRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Resend verification email failed", e)
+            AppLog.w(TAG, "Resend verification email failed", e)
             Result.failure(IllegalStateException(mapAuthException(e), e))
         }
     }
@@ -377,7 +380,7 @@ class UserRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to refresh verification status", e)
+            AppLog.w(TAG, "Failed to refresh verification status", e)
             Result.failure(IllegalStateException(mapAuthException(e), e))
         }
     }
@@ -387,15 +390,68 @@ class UserRepository(
             runCatching {
                 FcmTokenRepository(context.applicationContext).unregisterCurrentTokenBeforeSignOut()
             }.onFailure { err ->
-                Log.w(TAG, "Failed to unregister FCM token on sign-out: ${err.message}")
+                AppLog.w(TAG, "Failed to unregister FCM token on sign-out", err)
+            }
+            runCatching {
+                LocalCacheCleanupHelper.clearSensitiveLocalCaches(context.applicationContext)
             }
             try {
                 credentialGateway.clearCredentialState(context)
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to clear credential state: ${e.message}")
+                AppLog.w(TAG, "Failed to clear credential state", e)
             } finally {
                 auth.signOut()
             }
+        }
+    }
+
+    suspend fun deleteAccountAndUserData(context: Context): Result<Unit> {
+        val user = auth.currentUser
+            ?: return Result.failure(IllegalStateException("No signed-in user to delete."))
+        val uid = user.uid
+        return try {
+            val activeOwnedLeases = runCatching {
+                db.collection("leases")
+                    .whereEqualTo("ownerUid", uid)
+                    .whereEqualTo("status", "ACTIVE")
+                    .limit(1)
+                    .get()
+                    .await()
+            }.getOrNull()
+            if (activeOwnedLeases != null && !activeOwnedLeases.isEmpty) {
+                return Result.failure(
+                    IllegalStateException("Transfer or end active tenant leases before deleting your landlord account.")
+                )
+            }
+
+            val userRef = db.collection("users").document(uid)
+            val subcollections = listOf("fcm_tokens", "saved_units", "payment_methods", "mpesa_receipts")
+            for (sub in subcollections) {
+                val snap = userRef.collection(sub).get().await()
+                if (!snap.isEmpty) {
+                    snap.documents.chunked(400).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { doc -> batch.delete(doc.reference) }
+                        batch.commit().await()
+                    }
+                }
+            }
+
+            userRef.delete().await()
+            user.delete().await()
+
+            withContext(NonCancellable) {
+                runCatching { RentReminderScheduler.cancelAllTenantScheduledReminders(context.applicationContext) }
+                LocalCacheCleanupHelper.clearAllAppPreferencesOnAccountDeletion(context.applicationContext)
+                runCatching { credentialGateway.clearCredentialState(context) }
+                runCatching { auth.signOut() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Account deletion failed", e)
+            Result.failure(IllegalStateException(mapAuthException(e), e))
         }
     }
 
@@ -447,7 +503,7 @@ class UserRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase Google re-authentication failed", e)
+            AppLog.e(TAG, "Firebase Google re-authentication failed", e)
             Result.failure(IllegalStateException(mapAuthException(e), e))
         }
     }
@@ -472,7 +528,7 @@ class UserRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Firebase password re-authentication failed", e)
+            AppLog.w(TAG, "Firebase password re-authentication failed", e)
             Result.failure(IllegalStateException(mapAuthException(e), e))
         }
     }
@@ -506,6 +562,8 @@ class UserRepository(
             }
             is FirebaseAuthUserCollisionException ->
                 "An account with this email already exists. Try signing in or using Google Sign-In."
+            is FirebaseAuthRecentLoginRequiredException ->
+                "Please verify your credentials again to complete this sensitive action."
             is FirebaseAuthException -> {
                 when (error.errorCode) {
                     "ERROR_OPERATION_NOT_ALLOWED" ->

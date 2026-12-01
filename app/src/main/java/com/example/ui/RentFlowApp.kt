@@ -9,71 +9,70 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AddHomeWork
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -120,10 +119,24 @@ import com.example.domain.model.PaymentChannelType
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.domain.security.PermissionPolicy
+import com.example.ui.components.DashboardEntranceRegistry
+import com.example.ui.components.DashboardFabAction
+import com.example.ui.components.DashboardFrostedFabMenu
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.LoadingStateBox
+import com.example.ui.components.LocalDashboardEntranceRegistry
+import com.example.ui.components.LocalFloatingChromePadding
+import com.example.ui.components.LocalHazeState
+import com.example.ui.components.NavItemData
 import com.example.ui.components.QrCodeScannerModal
+import com.example.ui.components.RentFlowAtmosphereBackdrop
+import com.example.ui.components.RentFlowFloatingPillDock
+import com.example.ui.components.RentFlowFrostedNavigationRail
+import com.example.ui.components.RentFlowFrostedTopBar
+import com.example.ui.components.SensitiveScreenScopeEffect
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 import com.example.ui.screens.AdminPortalScreen
 import com.example.ui.screens.AuthScreen
@@ -144,6 +157,7 @@ import com.example.ui.screens.StaffMaintenanceQueueScreen
 import com.example.ui.screens.TenantDashboardScreen
 import com.example.ui.screens.TenantMaintenanceScreen
 import com.example.ui.screens.TenantPaymentsScreen
+import com.example.ui.screens.WelcomeOnboardingScreen
 import com.example.ui.viewmodel.AdminViewModel
 import com.example.ui.viewmodel.AuthSessionState
 import com.example.ui.viewmodel.AuthViewModel
@@ -154,12 +168,6 @@ import com.example.ui.viewmodel.OperationsViewModel
 import com.example.ui.viewmodel.PaymentMethodViewModel
 import com.example.ui.viewmodel.TenantViewModel
 import com.example.ui.viewmodel.UiState
-
-private data class NavItem(
-    val route: String,
-    val label: String,
-    val icon: ImageVector
-)
 
 @Composable
 fun RentFlowApp(
@@ -175,6 +183,7 @@ fun RentFlowApp(
     lockError: String? = null,
     onUnlockRequested: () -> Unit = {},
     onToggleBiometricLock: (Boolean) -> Unit = {},
+    onToggleScreenPrivacy: (Boolean) -> Unit = {},
     onSessionTimeoutChange: (Int) -> Unit = {},
     onClearAppLockOnSignOut: () -> Unit = {}
 ) {
@@ -199,6 +208,7 @@ fun RentFlowApp(
     val verificationBusy by sessionAuthViewModel.busy.collectAsStateWithLifecycle()
     val verificationError by sessionAuthViewModel.authError.collectAsStateWithLifecycle()
     var browsingPublicListings by remember { mutableStateOf(false) }
+    var showWelcomeIntro by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
         sessionAuthViewModel.attemptAutoSignIn(context)
@@ -223,6 +233,11 @@ fun RentFlowApp(
                 isPublicMode = true,
                 onBackToSignIn = { browsingPublicListings = false },
                 onRequireAuthToApply = { browsingPublicListings = false }
+            )
+        } else if (showWelcomeIntro && authSessionState !is AuthSessionState.SigningIn) {
+            WelcomeOnboardingScreen(
+                onFinish = { showWelcomeIntro = false },
+                onSkip = { showWelcomeIntro = false }
             )
         } else {
             AuthScreen(
@@ -249,7 +264,8 @@ fun RentFlowApp(
                 onSendPasswordReset = { email ->
                     sessionAuthViewModel.sendPasswordReset(email)
                 },
-                onClearMessages = { sessionAuthViewModel.clearAuthMessages() }
+                onClearMessages = { sessionAuthViewModel.clearAuthMessages() },
+                onOpenWelcomeTour = { showWelcomeIntro = true }
             )
         }
     } else if (!isEmailVerified) {
@@ -280,7 +296,9 @@ fun RentFlowApp(
                 lockError = lockError,
                 onUnlockRequested = onUnlockRequested,
                 onToggleBiometricLock = onToggleBiometricLock,
+                onToggleScreenPrivacy = onToggleScreenPrivacy,
                 onSessionTimeoutChange = onSessionTimeoutChange,
+                onClearAppLockOnSignOut = onClearAppLockOnSignOut,
                 onSignOut = {
                     RentReminderScheduler.cancelAllTenantScheduledReminders(context.applicationContext)
                     onClearAppLockOnSignOut()
@@ -308,7 +326,9 @@ private fun AuthenticatedRentFlowShell(
     lockError: String?,
     onUnlockRequested: () -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
+    onToggleScreenPrivacy: (Boolean) -> Unit,
     onSessionTimeoutChange: (Int) -> Unit,
+    onClearAppLockOnSignOut: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -406,7 +426,9 @@ private fun AuthenticatedRentFlowShell(
                         securityPrefs = securityPrefs,
                         biometricAvailability = biometricAvailability,
                         onToggleBiometricLock = onToggleBiometricLock,
+                        onToggleScreenPrivacy = onToggleScreenPrivacy,
                         onSessionTimeoutChange = onSessionTimeoutChange,
+                        onClearAppLockOnSignOut = onClearAppLockOnSignOut,
                         onSignOut = onSignOut
                     )
                     if (isAppLocked) {
@@ -451,7 +473,9 @@ private fun RoleRoutedWorkspace(
     securityPrefs: SecurityPreferences,
     biometricAvailability: BiometricAvailability,
     onToggleBiometricLock: (Boolean) -> Unit,
+    onToggleScreenPrivacy: (Boolean) -> Unit,
     onSessionTimeoutChange: (Int) -> Unit,
+    onClearAppLockOnSignOut: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val discoveryVm: DiscoveryViewModel = viewModel(
@@ -545,30 +569,30 @@ private fun RoleRoutedWorkspace(
     val navItems = remember(activeRole) {
         when (activeRole) {
             UserRole.LANDLORD, UserRole.PROPERTY_MANAGER -> listOf(
-                NavItem("overview", "Overview", Icons.Filled.Dashboard),
-                NavItem("portfolio", "Portfolio", Icons.Filled.Apartment),
-                NavItem("finance", "Finance", Icons.Filled.AccountBalanceWallet),
-                NavItem("operations", "Ops", Icons.Filled.Build),
-                NavItem("more", "More", Icons.Filled.Person)
+                NavItemData("overview", "Overview", Icons.Filled.Dashboard),
+                NavItemData("portfolio", "Portfolio", Icons.Filled.Apartment),
+                NavItemData("finance", "Finance", Icons.Filled.AccountBalanceWallet),
+                NavItemData("operations", "Ops", Icons.Filled.Build),
+                NavItemData("more", "More", Icons.Filled.Person)
             )
             UserRole.TENANT -> listOf(
-                NavItem("tenant_home", "Home", Icons.Filled.Home),
-                NavItem("tenant_pay", "Rent & Pay", Icons.Filled.Payments),
-                NavItem("tenant_repairs", "Repairs", Icons.Filled.Build),
-                NavItem("discover", "Discover", Icons.Filled.Search),
-                NavItem("inbox_profile", "Account", Icons.Filled.Person)
+                NavItemData("tenant_home", "Home", Icons.Filled.Home),
+                NavItemData("tenant_pay", "Rent & Pay", Icons.Filled.Payments),
+                NavItemData("tenant_repairs", "Repairs", Icons.Filled.Build),
+                NavItemData("discover", "Discover", Icons.Filled.Search),
+                NavItemData("inbox_profile", "Account", Icons.Filled.Person)
             )
             UserRole.MAINTENANCE_STAFF -> listOf(
-                NavItem("staff_jobs", "Jobs", Icons.Filled.Build),
-                NavItem("messages", "Messages", Icons.AutoMirrored.Filled.Chat),
-                NavItem("notifications", "Alerts", Icons.Filled.Notifications),
-                NavItem("profile", "Profile", Icons.Filled.Person)
+                NavItemData("staff_jobs", "Jobs", Icons.Filled.Build),
+                NavItemData("messages", "Messages", Icons.AutoMirrored.Filled.Chat),
+                NavItemData("notifications", "Alerts", Icons.Filled.Notifications),
+                NavItemData("profile", "Profile", Icons.Filled.Person)
             )
             UserRole.ADMIN -> listOf(
-                NavItem("admin_hub", "Admin", Icons.Filled.AdminPanelSettings),
-                NavItem("admin_audit", "Audit", Icons.Filled.History),
-                NavItem("admin_issues", "Issues", Icons.Filled.ReportProblem),
-                NavItem("profile", "Profile", Icons.Filled.Person)
+                NavItemData("admin_hub", "Admin", Icons.Filled.AdminPanelSettings),
+                NavItemData("admin_audit", "Audit", Icons.Filled.History),
+                NavItemData("admin_issues", "Issues", Icons.Filled.ReportProblem),
+                NavItemData("profile", "Profile", Icons.Filled.Person)
             )
         }
     }
@@ -585,6 +609,15 @@ private fun RoleRoutedWorkspace(
     var activePortfolioDeepLink by remember { mutableStateOf<PushDeepLink?>(null) }
     var showCreateOrgDialog by remember { mutableStateOf(false) }
     var triggerAddProperty by remember { mutableStateOf(false) }
+    var triggerRecordPayment by remember { mutableStateOf(false) }
+    var triggerRecordExpense by remember { mutableStateOf(false) }
+    var triggerCreateMaint by remember { mutableStateOf(false) }
+    var triggerNewAnnouncement by remember { mutableStateOf(false) }
+    var triggerTenantPayRent by remember { mutableStateOf(false) }
+    var triggerTenantNewTicket by remember { mutableStateOf(false) }
+    var triggerStaffNextTask by remember { mutableStateOf(false) }
+    var requestedAdminTab by remember { mutableStateOf<Int?>(null) }
+    var fabMenuExpanded by remember(currentRoute, activeRole) { mutableStateOf(false) }
     var roleMenuExpanded by remember { mutableStateOf(false) }
     var moreSubTab by remember { mutableStateOf(0) } // 0=Profile, 1=Discover, 2=Messages
     var tenantAccountSubTab by remember { mutableStateOf(0) } // 0=Profile, 1=Messages
@@ -906,7 +939,9 @@ private fun RoleRoutedWorkspace(
 
     val tenantActiveUnit by tenantVm.activeUnit.collectAsStateWithLifecycle()
     val tenantActiveLease by tenantVm.activeLease.collectAsStateWithLifecycle()
+    val tenantLinkedLeases by tenantVm.linkedLeases.collectAsStateWithLifecycle()
     val landlordPropertiesState by landlordVm.properties.collectAsStateWithLifecycle()
+    val landlordUnitsState by landlordVm.units.collectAsStateWithLifecycle()
 
     val propertyMpesaSuggestions = remember(activeRole, tenantActiveUnit, tenantActiveLease, landlordPropertiesState, activeOrganization) {
         buildList {
@@ -1030,178 +1065,70 @@ private fun RoleRoutedWorkspace(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
+        val hazeState = remember { HazeState() }
+        val dashboardEntranceRegistry = remember(uid, activeRole) { DashboardEntranceRegistry() }
+        val density = LocalDensity.current
+        var topBarHeightPx by remember { mutableIntStateOf(0) }
+        var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+        val showBottomDock = !useRail && !showNotificationsOverlay && !showPaymentMethodsOverlay && !showMpesaReconcileOverlay
+        val showNavRail = useRail && !showNotificationsOverlay && !showPaymentMethodsOverlay && !showMpesaReconcileOverlay
 
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                Column {
-                    TopAppBar(
-                        title = {
-                            Column {
-                                Text(
-                                    text = when {
-                                        showMpesaReconcileOverlay -> "M-Pesa SMS Auto-Verify"
-                                        showPaymentMethodsOverlay -> "Payment Methods"
-                                        showNotificationsOverlay -> "Notifications"
-                                        else -> "RentFlow"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${activeRole.label}${activeOrganization?.let { " • ${it.name}" } ?: ""}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                        actions = {
-                            Box {
-                                TextButton(
-                                    onClick = { roleMenuExpanded = true },
-                                    modifier = Modifier.testTag("switch_role_button")
-                                ) {
-                                    BadgedBox(
-                                        badge = {
-                                            if (pendingInviteCount > 0) {
-                                                Badge { Text(pendingInviteCount.toString()) }
-                                            }
-                                        }
-                                    ) {
-                                        Text("Switch Role", maxLines = 1)
-                                    }
-                                }
-                                DropdownMenu(expanded = roleMenuExpanded, onDismissRequest = { roleMenuExpanded = false }) {
-                                    availableRoles.forEach { role ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (role == activeRole) "${role.label} (Active)" else role.label
-                                                )
-                                            },
-                                            onClick = {
-                                                roleMenuExpanded = false
-                                                showNotificationsOverlay = false
-                                                showMpesaReconcileOverlay = false
-                                                authViewModel.switchRole(role, profile.roles, profile.fullName)
-                                            }
-                                        )
-                                    }
-                                    if (availableRoles.size <= 1) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    "New roles require an invite or Admin grant",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            },
-                                            enabled = false,
-                                            onClick = {}
-                                        )
-                                    }
-                                    if (pendingInviteCount > 0) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    "Review $pendingInviteCount pending invite(s) in Profile",
-                                                    color = MaterialTheme.colorScheme.secondary
-                                                )
-                                            },
-                                            onClick = {
-                                                roleMenuExpanded = false
-                                                showNotificationsOverlay = false
-                                                moreSubTab = 0
-                                                tenantAccountSubTab = 0
-                                                currentRoute = when (activeRole) {
-                                                    UserRole.LANDLORD, UserRole.PROPERTY_MANAGER -> "more"
-                                                    UserRole.TENANT -> "inbox_profile"
-                                                    UserRole.MAINTENANCE_STAFF, UserRole.ADMIN -> "profile"
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                            IconButton(
-                                onClick = { showNotificationsOverlay = !showNotificationsOverlay },
-                                modifier = Modifier.testTag("notifications_bell_button")
-                            ) {
-                                BadgedBox(
-                                    badge = {
-                                        if (unreadCount > 0) {
-                                            Badge { Text(unreadCount.toString()) }
-                                        }
-                                    }
-                                ) {
-                                    Icon(Icons.Filled.Notifications, contentDescription = "Notifications")
-                                }
-                            }
+        val fallbackTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+        val fallbackBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+            if (showBottomDock) 86.dp else 12.dp
+        val topOverlayPadding = if (topBarHeightPx > 0) with(density) { topBarHeightPx.toDp() } else fallbackTopInset
+        val bottomOverlayPadding = if (!showBottomDock) {
+            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        } else if (bottomDockHeightPx > 0) {
+            with(density) { bottomDockHeightPx.toDp() }
+        } else {
+            fallbackBottomInset
+        }
+        val chromePadding = PaddingValues(top = topOverlayPadding, bottom = bottomOverlayPadding)
+        val isFullBleedDashboardRoute = !showMpesaReconcileOverlay &&
+            !showPaymentMethodsOverlay &&
+            !showNotificationsOverlay &&
+            (currentRoute == "overview" || currentRoute == "tenant_home")
+
+        val topBarTitle = when {
+            showMpesaReconcileOverlay -> "M-Pesa SMS Auto-Verify"
+            showPaymentMethodsOverlay -> "Payment Methods"
+            showNotificationsOverlay -> "Notifications"
+            else -> "RentFlow"
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = hazeState)
+        ) {
+            RentFlowAtmosphereBackdrop(modifier = Modifier.fillMaxSize())
+
+            CompositionLocalProvider(
+                LocalHazeState provides hazeState,
+                LocalFloatingChromePadding provides chromePadding,
+                LocalDashboardEntranceRegistry provides dashboardEntranceRegistry
+            ) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (showNavRail) {
+                        Spacer(Modifier.width(96.dp))
+                    }
+
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        val contentPaddingModifier = if (isFullBleedDashboardRoute) {
+                            Modifier
+                        } else {
+                            Modifier.padding(chromePadding)
                         }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
-                }
-            },
-            bottomBar = {
-                if (!useRail && !showNotificationsOverlay && !showPaymentMethodsOverlay && !showMpesaReconcileOverlay) {
-                    Column {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 2.dp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 960.dp)
+                                .then(contentPaddingModifier)
                         ) {
-                            navItems.forEach { item ->
-                                NavigationBarItem(
-                                    selected = currentRoute == item.route,
-                                    onClick = { currentRoute = item.route },
-                                    icon = { Icon(item.icon, contentDescription = item.label) },
-                                    label = { Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.secondary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        ) { innerPadding ->
-            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                if (useRail && !showNotificationsOverlay && !showPaymentMethodsOverlay && !showMpesaReconcileOverlay) {
-                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
-                        Spacer(Modifier.height(8.dp))
-                        navItems.forEach { item ->
-                            NavigationRailItem(
-                                selected = currentRoute == item.route,
-                                onClick = { currentRoute = item.route },
-                                icon = { Icon(item.icon, contentDescription = item.label) },
-                                label = { Text(item.label, maxLines = 1) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.secondary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    Box(modifier = Modifier.fillMaxSize().widthIn(max = 960.dp)) {
                         if (showMpesaReconcileOverlay) {
                             MpesaReconcileScreen(
                                 evaluations = stagedMpesaEvaluations,
@@ -1341,12 +1268,20 @@ private fun RoleRoutedWorkspace(
                                         }
                                     },
                                     isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
-                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) }
+                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
+                                    openRecordPaymentImmediately = triggerRecordPayment,
+                                    onConsumeRecordPaymentTrigger = { triggerRecordPayment = false },
+                                    openRecordExpenseImmediately = triggerRecordExpense,
+                                    onConsumeRecordExpenseTrigger = { triggerRecordExpense = false }
                                 )
                                 "operations" -> LandlordOperationsScreen(
                                     landlordViewModel = landlordVm,
                                     opsViewModel = opsVm,
-                                    currentUser = profile
+                                    currentUser = profile,
+                                    openCreateMaintenanceImmediately = triggerCreateMaint,
+                                    onConsumeCreateMaintenanceTrigger = { triggerCreateMaint = false },
+                                    openAnnouncementImmediately = triggerNewAnnouncement,
+                                    onConsumeAnnouncementTrigger = { triggerNewAnnouncement = false }
                                 )
                                 "more" -> Column(modifier = Modifier.fillMaxSize()) {
                                     Row(
@@ -1370,6 +1305,7 @@ private fun RoleRoutedWorkspace(
                                             securityPrefs = securityPrefs,
                                             biometricAvailability = biometricAvailability,
                                             onToggleBiometricLock = onToggleBiometricLock,
+                                            onToggleScreenPrivacy = onToggleScreenPrivacy,
                                             onSessionTimeoutChange = onSessionTimeoutChange,
                                             savedMethodsCount = savedMethodsCount,
                                             onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
@@ -1379,7 +1315,15 @@ private fun RoleRoutedWorkspace(
                                             onOpenMpesaListenerSettings = {
                                                 MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
                                             },
-                                            onOpenMpesaReconcile = { showMpesaReconcileOverlay = true }
+                                            onOpenMpesaReconcile = { showMpesaReconcileOverlay = true },
+                                            onClearAllLocalStateAfterAccountDeletion = {
+                                                RentReminderScheduler.cancelAllTenantScheduledReminders(context.applicationContext)
+                                                onClearAppLockOnSignOut()
+                                            },
+                                            exportOrganizations = organizations,
+                                            exportPaymentMethods = (paymentMethodsState as? UiState.Success)?.data ?: emptyList(),
+                                            exportMpesaReceipts = allMpesaReceipts,
+                                            exportLeases = knownLeases
                                         )
                                     } else {
                                         PropertyDiscoveryScreen(viewModel = discoveryVm, currentUser = profile, isPublicMode = false)
@@ -1422,9 +1366,16 @@ private fun RoleRoutedWorkspace(
                                     },
                                     onOpenQrScanner = { showTenantQrScanner = true },
                                     initialQrNotice = prefilledTenantQrNotice,
-                                    onConsumeQrNotice = { prefilledTenantQrNotice = null }
+                                    onConsumeQrNotice = { prefilledTenantQrNotice = null },
+                                    openPayDialogImmediately = triggerTenantPayRent,
+                                    onConsumePayDialogTrigger = { triggerTenantPayRent = false }
                                 )
-                                "tenant_repairs" -> TenantMaintenanceScreen(viewModel = tenantVm, currentUser = profile)
+                                "tenant_repairs" -> TenantMaintenanceScreen(
+                                    viewModel = tenantVm,
+                                    currentUser = profile,
+                                    openCreateDialogImmediately = triggerTenantNewTicket,
+                                    onConsumeCreateDialogTrigger = { triggerTenantNewTicket = false }
+                                )
                                 "discover" -> PropertyDiscoveryScreen(viewModel = discoveryVm, currentUser = profile, isPublicMode = false)
                                 "inbox_profile" -> Column(modifier = Modifier.fillMaxSize()) {
                                     Row(
@@ -1448,6 +1399,7 @@ private fun RoleRoutedWorkspace(
                                             securityPrefs = securityPrefs,
                                             biometricAvailability = biometricAvailability,
                                             onToggleBiometricLock = onToggleBiometricLock,
+                                            onToggleScreenPrivacy = onToggleScreenPrivacy,
                                             onSessionTimeoutChange = onSessionTimeoutChange,
                                             savedMethodsCount = savedMethodsCount,
                                             onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
@@ -1457,14 +1409,31 @@ private fun RoleRoutedWorkspace(
                                             onOpenMpesaListenerSettings = {
                                                 MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
                                             },
-                                            rentReminderScheduleSummary = nextTenantReminderSummary
+                                            rentReminderScheduleSummary = nextTenantReminderSummary,
+                                            onClearAllLocalStateAfterAccountDeletion = {
+                                                RentReminderScheduler.cancelAllTenantScheduledReminders(context.applicationContext)
+                                                onClearAppLockOnSignOut()
+                                            },
+                                            exportOrganizations = organizations,
+                                            exportPaymentMethods = (paymentMethodsState as? UiState.Success)?.data ?: emptyList(),
+                                            exportMpesaReceipts = allMpesaReceipts,
+                                            exportLeases = knownLeases
                                         )
                                     } else {
                                         ConversationsScreen(opsViewModel = opsVm, currentUser = profile, knownLeases = knownLeases)
                                     }
                                 }
 
-                                "staff_jobs" -> StaffMaintenanceQueueScreen(opsViewModel = opsVm)
+                                "staff_jobs" -> StaffMaintenanceQueueScreen(
+                                    opsViewModel = opsVm,
+                                    openNextTaskImmediately = triggerStaffNextTask,
+                                    onConsumeNextTaskTrigger = { triggerStaffNextTask = false },
+                                    onNoOpenTaskAvailable = {
+                                        appScope.launch {
+                                            snackbarHostState.showSnackbar("All assigned repair jobs are already up to date.")
+                                        }
+                                    }
+                                )
                                 "messages" -> ConversationsScreen(opsViewModel = opsVm, currentUser = profile, knownLeases = knownLeases)
                                 "notifications" -> NotificationsScreen(opsViewModel = opsVm)
                                 "profile" -> ProfileSettingsScreen(
@@ -1480,6 +1449,7 @@ private fun RoleRoutedWorkspace(
                                     securityPrefs = securityPrefs,
                                     biometricAvailability = biometricAvailability,
                                     onToggleBiometricLock = onToggleBiometricLock,
+                                    onToggleScreenPrivacy = onToggleScreenPrivacy,
                                     onSessionTimeoutChange = onSessionTimeoutChange,
                                     savedMethodsCount = savedMethodsCount,
                                     onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
@@ -1488,7 +1458,15 @@ private fun RoleRoutedWorkspace(
                                     onToggleMpesaAutoCapture = { mpesaReconcileVm.setAutoCaptureEnabled(it) },
                                     onOpenMpesaListenerSettings = {
                                         MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
-                                    }
+                                    },
+                                    onClearAllLocalStateAfterAccountDeletion = {
+                                        RentReminderScheduler.cancelAllTenantScheduledReminders(context.applicationContext)
+                                        onClearAppLockOnSignOut()
+                                    },
+                                    exportOrganizations = organizations,
+                                    exportPaymentMethods = (paymentMethodsState as? UiState.Success)?.data ?: emptyList(),
+                                    exportMpesaReceipts = allMpesaReceipts,
+                                    exportLeases = knownLeases
                                 )
 
                                 "admin_hub" -> AdminPortalScreen(
@@ -1496,7 +1474,9 @@ private fun RoleRoutedWorkspace(
                                     initialSection = 0,
                                     actorName = profile.fullName,
                                     isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
-                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) }
+                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
+                                    requestedTab = requestedAdminTab,
+                                    onConsumeRequestedTab = { requestedAdminTab = null }
                                 )
                                 "admin_issues" -> AdminPortalScreen(
                                     adminViewModel = adminVm,
@@ -1518,6 +1498,314 @@ private fun RoleRoutedWorkspace(
                 }
             }
         }
+        }
+
+        RentFlowFrostedTopBar(
+            title = topBarTitle,
+            activeRole = activeRole,
+            activeOrganization = activeOrganization,
+            availableRoles = availableRoles,
+            pendingInviteCount = pendingInviteCount,
+            unreadNotificationCount = unreadCount,
+            roleMenuExpanded = roleMenuExpanded,
+            onRoleMenuExpandedChange = { roleMenuExpanded = it },
+            onSelectRole = { role ->
+                showNotificationsOverlay = false
+                showMpesaReconcileOverlay = false
+                authViewModel.switchRole(role, profile.roles, profile.fullName)
+            },
+            onOpenPendingInvites = {
+                showNotificationsOverlay = false
+                moreSubTab = 0
+                tenantAccountSubTab = 0
+                currentRoute = when (activeRole) {
+                    UserRole.LANDLORD, UserRole.PROPERTY_MANAGER -> "more"
+                    UserRole.TENANT -> "inbox_profile"
+                    UserRole.MAINTENANCE_STAFF, UserRole.ADMIN -> "profile"
+                }
+            },
+            onToggleNotifications = { showNotificationsOverlay = !showNotificationsOverlay },
+            hazeState = hazeState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .onSizeChanged { topBarHeightPx = it.height }
+        )
+
+        if (showNavRail) {
+            RentFlowFrostedNavigationRail(
+                items = navItems,
+                currentRoute = currentRoute,
+                onSelectRoute = { currentRoute = it },
+                hazeState = hazeState,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(top = topOverlayPadding)
+            )
+        }
+
+        if (showBottomDock) {
+            RentFlowFloatingPillDock(
+                items = navItems,
+                currentRoute = currentRoute,
+                onSelectRoute = { currentRoute = it },
+                hazeState = hazeState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .onSizeChanged { bottomDockHeightPx = it.height }
+            )
+        }
+
+        val showDashboardFab = !showNotificationsOverlay &&
+            !showPaymentMethodsOverlay &&
+            !showMpesaReconcileOverlay &&
+            currentRoute in listOf("overview", "tenant_home", "staff_jobs", "admin_hub")
+
+        if (showDashboardFab) {
+            val activeProps = ((landlordPropertiesState as? UiState.Success)?.data ?: emptyList()).filter { !it.archived }
+            val activeUnits = (landlordUnitsState as? UiState.Success)?.data ?: emptyList()
+            val hasTenantLease = tenantActiveLease != null || tenantLinkedLeases.isNotEmpty() || knownLeases.isNotEmpty()
+            val dashboardFabActions = remember(
+                activeRole,
+                canCreateProperty,
+                organizations.size,
+                activeProps.size,
+                activeUnits.size,
+                hasTenantLease
+            ) {
+                when (activeRole) {
+                    UserRole.LANDLORD -> listOf(
+                        DashboardFabAction(
+                            id = "add_property",
+                            label = "Add New Property",
+                            subtitle = if (organizations.isEmpty()) "Create an organization workspace first" else "Register a building and units",
+                            icon = Icons.Filled.AddHomeWork,
+                            onClick = {
+                                if (organizations.isEmpty()) {
+                                    showCreateOrgDialog = true
+                                } else {
+                                    triggerAddProperty = true
+                                    currentRoute = "portfolio"
+                                }
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "create_org",
+                            label = "Create Organization",
+                            subtitle = "Add a new portfolio group",
+                            icon = Icons.Filled.Business,
+                            onClick = { showCreateOrgDialog = true }
+                        ),
+                        DashboardFabAction(
+                            id = "record_payment",
+                            label = "Record Payment",
+                            subtitle = "Log tenant rent or M-Pesa receipt",
+                            icon = Icons.Filled.Payments,
+                            onClick = {
+                                triggerRecordPayment = true
+                                currentRoute = "finance"
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "log_expense",
+                            label = "Log Expense",
+                            subtitle = "Track repair or operating bills",
+                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                            onClick = {
+                                triggerRecordExpense = true
+                                currentRoute = "finance"
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "post_announcement",
+                            label = "Post Announcement",
+                            subtitle = if (activeProps.isEmpty()) "Requires at least one property" else "Broadcast notice to tenants",
+                            icon = Icons.Filled.Campaign,
+                            onClick = {
+                                if (activeProps.isEmpty()) {
+                                    appScope.launch {
+                                        snackbarHostState.showSnackbar("Add a property first before posting an announcement.")
+                                    }
+                                } else {
+                                    triggerNewAnnouncement = true
+                                    currentRoute = "operations"
+                                }
+                            }
+                        )
+                    )
+                    UserRole.PROPERTY_MANAGER -> listOf(
+                        DashboardFabAction(
+                            id = "log_maintenance",
+                            label = "Log Maintenance Ticket",
+                            subtitle = if (activeUnits.isEmpty()) "Requires an assigned unit" else "Create a unit repair ticket",
+                            icon = Icons.Filled.Build,
+                            onClick = {
+                                if (activeUnits.isEmpty()) {
+                                    appScope.launch {
+                                        snackbarHostState.showSnackbar("No units available yet. Ask your landlord to assign properties.")
+                                    }
+                                } else {
+                                    triggerCreateMaint = true
+                                    currentRoute = "operations"
+                                }
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "record_payment",
+                            label = "Record Payment",
+                            subtitle = "Log tenant rent or M-Pesa receipt",
+                            icon = Icons.Filled.Payments,
+                            onClick = {
+                                triggerRecordPayment = true
+                                currentRoute = "finance"
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "log_expense",
+                            label = "Log Expense",
+                            subtitle = "Track repair or operating bills",
+                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                            onClick = {
+                                triggerRecordExpense = true
+                                currentRoute = "finance"
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "post_announcement",
+                            label = "Post Announcement",
+                            subtitle = if (activeProps.isEmpty()) "Requires an assigned property" else "Broadcast notice to residents",
+                            icon = Icons.Filled.Campaign,
+                            onClick = {
+                                if (activeProps.isEmpty()) {
+                                    appScope.launch {
+                                        snackbarHostState.showSnackbar("No properties assigned yet for announcements.")
+                                    }
+                                } else {
+                                    triggerNewAnnouncement = true
+                                    currentRoute = "operations"
+                                }
+                            }
+                        )
+                    )
+                    UserRole.TENANT -> listOf(
+                        DashboardFabAction(
+                            id = "pay_rent",
+                            label = "Pay Rent",
+                            subtitle = if (hasTenantLease) "Submit payment or M-Pesa receipt" else "Requires an active linked lease",
+                            icon = Icons.Filled.Payments,
+                            onClick = {
+                                if (hasTenantLease) {
+                                    triggerTenantPayRent = true
+                                    currentRoute = "tenant_pay"
+                                } else {
+                                    appScope.launch {
+                                        snackbarHostState.showSnackbar("Link an active lease with your landlord to submit rent payments.")
+                                    }
+                                }
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "submit_ticket",
+                            label = "Submit New Ticket",
+                            subtitle = if (hasTenantLease) "Report a repair or unit issue" else "Requires an active linked lease",
+                            icon = Icons.Filled.Build,
+                            onClick = {
+                                if (hasTenantLease) {
+                                    triggerTenantNewTicket = true
+                                    currentRoute = "tenant_repairs"
+                                } else {
+                                    appScope.launch {
+                                        snackbarHostState.showSnackbar("Link an active lease first to submit maintenance tickets.")
+                                    }
+                                }
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "scan_qr",
+                            label = "Scan Rent QR",
+                            subtitle = "Auto-fill Paybill or Till details",
+                            icon = Icons.Filled.QrCodeScanner,
+                            onClick = { showTenantQrScanner = true }
+                        ),
+                        DashboardFabAction(
+                            id = "browse_rentals",
+                            label = "Browse Rentals",
+                            subtitle = "Explore verified available units",
+                            icon = Icons.Filled.Search,
+                            onClick = { currentRoute = "discover" }
+                        )
+                    )
+                    UserRole.MAINTENANCE_STAFF -> listOf(
+                        DashboardFabAction(
+                            id = "update_next_job",
+                            label = "Update Next Open Job",
+                            subtitle = "Jump straight into active repair task",
+                            icon = Icons.Filled.TaskAlt,
+                            onClick = { triggerStaffNextTask = true }
+                        ),
+                        DashboardFabAction(
+                            id = "team_messages",
+                            label = "Team Messages",
+                            subtitle = "Message landlords or residents",
+                            icon = Icons.AutoMirrored.Filled.Chat,
+                            onClick = { currentRoute = "messages" }
+                        ),
+                        DashboardFabAction(
+                            id = "job_alerts",
+                            label = "Job Alerts",
+                            subtitle = "Review repair notifications",
+                            icon = Icons.Filled.Notifications,
+                            onClick = { currentRoute = "notifications" }
+                        )
+                    )
+                    UserRole.ADMIN -> listOf(
+                        DashboardFabAction(
+                            id = "verify_landlords",
+                            label = "Verify Landlords",
+                            subtitle = "Review landlord organizations",
+                            icon = Icons.Filled.VerifiedUser,
+                            onClick = { requestedAdminTab = 1 }
+                        ),
+                        DashboardFabAction(
+                            id = "triage_issues",
+                            label = "Triage Reported Issues",
+                            subtitle = "Resolve flagged support tickets",
+                            icon = Icons.Filled.ReportProblem,
+                            onClick = { requestedAdminTab = 2 }
+                        ),
+                        DashboardFabAction(
+                            id = "manage_users",
+                            label = "Manage User Roles",
+                            subtitle = "Grant or review account roles",
+                            icon = Icons.Filled.ManageAccounts,
+                            onClick = { requestedAdminTab = 0 }
+                        ),
+                        DashboardFabAction(
+                            id = "view_audit",
+                            label = "View Audit Trail",
+                            subtitle = "Inspect platform activity logs",
+                            icon = Icons.Filled.History,
+                            onClick = { requestedAdminTab = 3 }
+                        )
+                    )
+                }
+            }
+
+            DashboardFrostedFabMenu(
+                roleLabel = activeRole.label,
+                actions = dashboardFabActions,
+                expanded = fabMenuExpanded,
+                onExpandedChange = { fabMenuExpanded = it },
+                hazeState = hazeState,
+                bottomClearance = bottomOverlayPadding + if (showBottomDock) 0.dp else 12.dp
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = bottomOverlayPadding)
+        )
     }
 
     if (showCreateOrgDialog) {
@@ -1593,6 +1881,7 @@ fun BiometricAppLockOverlay(
     onUnlockClick: () -> Unit,
     onSignOutClick: () -> Unit
 ) {
+    SensitiveScreenScopeEffect()
     LaunchedEffect(Unit) {
         onUnlockClick()
     }

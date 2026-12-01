@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -80,12 +83,16 @@ import com.example.domain.model.RentalUnit
 import com.example.domain.model.UserProfile
 import com.example.ui.components.BuildingMapPreviewCard
 import com.example.ui.components.DiscoveryMapView
+import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.PillTone
+import com.example.ui.components.RentFlowAtmosphereBackdrop
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.translucentCardBorder
+import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
@@ -378,7 +385,8 @@ fun PropertyDiscoveryScreen(
                                         viewModel::toggleVerifiedOnly
                                     } else {
                                         onBackToSignIn
-                                    }
+                                    },
+                                    art = EmptyStateArt.PORTFOLIO
                                 )
                             }
                         } else {
@@ -416,22 +424,30 @@ fun PropertyDiscoveryScreen(
     }
 
     if (isPublicMode) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text("RentFlow Listings") },
-                    navigationIcon = {
-                        if (onBackToSignIn != null) {
-                            IconButton(onClick = onBackToSignIn) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to sign in")
+        Box(modifier = Modifier.fillMaxSize()) {
+            RentFlowAtmosphereBackdrop(modifier = Modifier.fillMaxSize())
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = {
+                    TopAppBar(
+                        title = { Text("RentFlow Listings") },
+                        navigationIcon = {
+                            if (onBackToSignIn != null) {
+                                IconButton(onClick = onBackToSignIn) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to sign in")
+                                }
                             }
-                        }
-                    },
-                    modifier = Modifier.statusBarsPadding()
-                )
-            },
-            content = content
-        )
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = translucentCardSurfaceColor(),
+                            scrolledContainerColor = translucentCardSurfaceColor()
+                        ),
+                        modifier = Modifier.statusBarsPadding()
+                    )
+                },
+                content = content
+            )
+        }
     } else {
         content(PaddingValues(0.dp))
     }
@@ -645,8 +661,9 @@ private fun DiscoveryUnitCard(
 ) {
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -754,10 +771,10 @@ private fun CompareUnitsDockBar(
     onCompareNow: () -> Unit
 ) {
     Surface(
-        tonalElevation = 6.dp,
+        tonalElevation = 4.dp,
         shadowElevation = 8.dp,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        color = translucentCardSurfaceColor(),
+        border = BorderStroke(1.dp, translucentCardBorder()),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("compare_dock")
@@ -856,11 +873,12 @@ fun UnitComparisonContent(
                 val isLowestRent = units.size >= 2 && unit.rentCents == minRentCents
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                    border = BorderStroke(
-                        width = if (isLowestRent) 2.dp else 1.dp,
-                        color = if (isLowestRent) StatusSuccess else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                    ),
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                    border = if (isLowestRent) {
+                        BorderStroke(2.dp, StatusSuccess)
+                    } else {
+                        BorderStroke(1.dp, translucentCardBorder())
+                    },
                     modifier = Modifier.width(188.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -997,8 +1015,9 @@ private fun ApplicationStatusCard(application: RentalApplication, onWithdraw: ()
     }
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+        border = BorderStroke(1.dp, translucentCardBorder()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

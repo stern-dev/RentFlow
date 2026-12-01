@@ -21,19 +21,22 @@ enum class SessionTimeoutOption(val minutes: Int, val label: String) {
 data class SecurityPreferences(
     val biometricLockEnabled: Boolean = false,
     val sessionTimeoutMinutes: Int = SessionTimeoutOption.FIVE_MINUTES.minutes,
-    val lastBackgroundEpochMs: Long = 0L
+    val lastBackgroundEpochMs: Long = 0L,
+    val screenPrivacyEnabled: Boolean = true
 )
 
 class SecurityPreferencesRepository(private val context: Context) {
     private val biometricLockKey = booleanPreferencesKey("biometric_lock_enabled")
     private val timeoutMinutesKey = intPreferencesKey("session_timeout_minutes")
     private val lastBackgroundKey = longPreferencesKey("last_background_epoch_ms")
+    private val screenPrivacyKey = booleanPreferencesKey("screen_privacy_enabled")
 
     val securityPreferences: Flow<SecurityPreferences> = context.securityDataStore.data.map { prefs ->
         SecurityPreferences(
             biometricLockEnabled = prefs[biometricLockKey] ?: false,
             sessionTimeoutMinutes = prefs[timeoutMinutesKey] ?: SessionTimeoutOption.FIVE_MINUTES.minutes,
-            lastBackgroundEpochMs = prefs[lastBackgroundKey] ?: 0L
+            lastBackgroundEpochMs = prefs[lastBackgroundKey] ?: 0L,
+            screenPrivacyEnabled = prefs[screenPrivacyKey] ?: true
         )
     }
 
@@ -49,6 +52,12 @@ class SecurityPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setScreenPrivacyEnabled(enabled: Boolean) {
+        context.securityDataStore.edit { prefs ->
+            prefs[screenPrivacyKey] = enabled
+        }
+    }
+
     suspend fun recordBackgroundTimestamp(epochMs: Long = System.currentTimeMillis()) {
         context.securityDataStore.edit { prefs ->
             prefs[lastBackgroundKey] = epochMs
@@ -58,6 +67,12 @@ class SecurityPreferencesRepository(private val context: Context) {
     suspend fun clearBackgroundTimestamp() {
         context.securityDataStore.edit { prefs ->
             prefs[lastBackgroundKey] = 0L
+        }
+    }
+
+    suspend fun clearAll() {
+        context.securityDataStore.edit { prefs ->
+            prefs.clear()
         }
     }
 

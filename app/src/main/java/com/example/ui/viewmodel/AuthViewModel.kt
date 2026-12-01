@@ -323,6 +323,33 @@ class AuthViewModel(
         }
     }
 
+    fun deleteAccount(
+        context: Context,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _busy.value = true
+            val res = userRepository.deleteAccountAndUserData(context)
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _authError.value = null
+                    _authInfoMessage.value = null
+                    _manualVerifiedOverride.value = false
+                    _isSigningIn.value = false
+                    autoSignInAttempted = true
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "Could not delete your account."
+                    _feedback.value = msg
+                    onError(msg)
+                }
+            )
+        }
+    }
+
     fun clearAuthError() {
         _authError.value = null
     }
