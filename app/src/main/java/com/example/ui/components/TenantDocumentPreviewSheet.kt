@@ -1770,7 +1770,7 @@ private fun DocumentPreviewBody(
                                 contentPadding = PaddingValues(vertical = 2.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                items((0 until totalPages).toList()) { idx ->
+                                items((0 until totalPages).toList(), key = { it }) { idx ->
                                     val selected = idx == currentPageIndex
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),

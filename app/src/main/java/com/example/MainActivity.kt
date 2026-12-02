@@ -21,10 +21,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.data.firebase.configureAppCheck
 import com.example.data.notifications.NotificationHelper
 import com.example.data.notifications.PushDeepLink
 import com.example.data.notifications.RentReminderWorker
+import com.example.data.performance.PerformanceMonitor
 import com.example.data.repository.SecurityPreferences
 import com.example.data.repository.SecurityPreferencesRepository
 import com.example.data.repository.ThemeMode
@@ -36,6 +38,7 @@ import com.example.ui.components.ProvideSensitiveScreenController
 import com.example.ui.components.SensitiveScreenController
 import com.example.ui.theme.RentFlowTheme
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -45,10 +48,16 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
-        NotificationHelper.ensureChannels(this)
-        RentReminderWorker.scheduleDaily(applicationContext)
         pendingPushDeepLink = NotificationHelper.parseDeepLinkIntent(intent)
         pendingSharedSmsText = extractSharedSmsText(intent)
+        PerformanceMonitor.recordColdStartActivityCreated(
+            hasDeepLink = pendingPushDeepLink != null,
+            hasSharedIntent = !pendingSharedSmsText.isNullOrBlank()
+        )
+        lifecycleScope.launch(Dispatchers.IO) {
+            NotificationHelper.ensureChannels(applicationContext)
+            RentReminderWorker.scheduleDaily(applicationContext)
+        }
         enableEdgeToEdge()
         setContent {
             val themeRepo = remember { ThemePreferencesRepository(applicationContext) }

@@ -1095,7 +1095,7 @@ private fun InvoicesTab(
                 } else {
                     item {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(LandlordInvoiceFilter.entries) { filter ->
+                            items(LandlordInvoiceFilter.entries, key = { it.name }) { filter ->
                                 val count = when (filter) {
                                     LandlordInvoiceFilter.ALL -> allInvoices.size
                                     LandlordInvoiceFilter.DRAFT -> allInvoices.count { it.statusEnum() == InvoiceStatus.DRAFT }
@@ -1554,7 +1554,7 @@ private fun PaymentsTab(
 
                     item {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(LandlordPaymentFilter.entries) { filter ->
+                            items(LandlordPaymentFilter.entries, key = { it.name }) { filter ->
                                 val count = when (filter) {
                                     LandlordPaymentFilter.ALL -> allPayments.size
                                     LandlordPaymentFilter.PENDING -> pendingCount

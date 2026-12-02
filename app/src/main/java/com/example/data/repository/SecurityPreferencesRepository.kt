@@ -3,11 +3,14 @@ package com.example.data.repository
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.securityDataStore by preferencesDataStore(name = "rentflow_security_prefs")
 
@@ -31,14 +34,18 @@ class SecurityPreferencesRepository(private val context: Context) {
     private val lastBackgroundKey = longPreferencesKey("last_background_epoch_ms")
     private val screenPrivacyKey = booleanPreferencesKey("screen_privacy_enabled")
 
-    val securityPreferences: Flow<SecurityPreferences> = context.securityDataStore.data.map { prefs ->
-        SecurityPreferences(
-            biometricLockEnabled = prefs[biometricLockKey] ?: false,
-            sessionTimeoutMinutes = prefs[timeoutMinutesKey] ?: SessionTimeoutOption.FIVE_MINUTES.minutes,
-            lastBackgroundEpochMs = prefs[lastBackgroundKey] ?: 0L,
-            screenPrivacyEnabled = prefs[screenPrivacyKey] ?: true
-        )
-    }
+    val securityPreferences: Flow<SecurityPreferences> = context.securityDataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences()) else throw exception
+        }
+        .map { prefs ->
+            SecurityPreferences(
+                biometricLockEnabled = prefs[biometricLockKey] ?: false,
+                sessionTimeoutMinutes = prefs[timeoutMinutesKey] ?: SessionTimeoutOption.FIVE_MINUTES.minutes,
+                lastBackgroundEpochMs = prefs[lastBackgroundKey] ?: 0L,
+                screenPrivacyEnabled = prefs[screenPrivacyKey] ?: true
+            )
+        }
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {
         context.securityDataStore.edit { prefs ->

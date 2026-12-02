@@ -2,6 +2,7 @@ package com.example.domain.finance
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
@@ -19,6 +20,8 @@ import com.example.domain.model.Lease
 import com.example.domain.model.Payment
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class PdfSignatureBlock(
     val roleTitle: String,
@@ -568,7 +571,7 @@ object ReportExporter {
         return file
     }
 
-    internal fun decodeSignatureDataUri(dataUri: String): android.graphics.Bitmap? {
+    internal fun decodeSignatureDataUri(dataUri: String, maxDimPx: Int = 640): Bitmap? {
         val trimmed = dataUri.trim()
         val marker = ";base64,"
         val idx = trimmed.indexOf(marker, ignoreCase = true)
@@ -577,7 +580,32 @@ object ReportExporter {
         if (payload.isBlank()) return null
         return runCatching {
             val bytes = Base64.decode(payload, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return@runCatching null
+
+            var sampleSize = 1
+            val longest = max(srcW, srcH)
+            while ((longest / sampleSize) > maxDimPx * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize.coerceAtLeast(1)
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return@runCatching null
+            val decodedLongest = max(decoded.width, decoded.height)
+            if (decodedLongest <= maxDimPx) {
+                decoded
+            } else {
+                val ratio = maxDimPx.toFloat() / decodedLongest.toFloat()
+                val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            }
         }.getOrNull()
     }
 }

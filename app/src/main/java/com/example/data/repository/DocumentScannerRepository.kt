@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.guardFirestoreReads
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.domain.model.AppNotification
 import com.example.domain.model.AuditLog
 import com.example.domain.model.DocumentType
@@ -90,128 +91,136 @@ class DocumentScannerRepository(
         uploaderRole: UserRole
     ): Result<String> {
         val docRef = db.collection("scanned_documents").document()
-        return try {
-            val uid = requireUserId()
-            val cleanTitle = title.trim().ifBlank { documentType.label }
-            require(cleanTitle.length in 2..140) { "Document title must be 2–140 characters." }
-            require(unit.id.isNotBlank() && unit.propertyId.isNotBlank() && unit.orgId.isNotBlank()) {
-                "A valid property unit is required to attach this scan."
-            }
-            require(pageImageRefs.isNotEmpty() && pageImageRefs.size <= ScannedDocument.MAX_PAGES) {
-                "Attach between 1 and ${ScannedDocument.MAX_PAGES} scanned pages."
-            }
-            val totalChars = pageImageRefs.sumOf { it.length }
-            require(totalChars <= ScannedDocument.MAX_TOTAL_PAYLOAD_CHARS) {
-                "Scanned document pages exceed the Firestore document size budget."
-            }
-            require(
-                pageImageRefs.all {
-                    it.startsWith("data:image/jpeg;base64,") && it.length <= ScannedDocument.MAX_SINGLE_PAGE_CHARS
-                }
-            ) {
-                "All scanned pages must be compressed JPEG data URIs."
-            }
-
-            val resolvedTenantUid = when {
-                uploaderRole == UserRole.TENANT -> uid
-                !lease?.tenantUid.isNullOrBlank() -> lease?.tenantUid
-                !unit.currentTenantUid.isNullOrBlank() -> unit.currentTenantUid
-                else -> null
-            }
-            val resolvedTenantName = lease?.tenantName ?: if (uploaderRole == UserRole.TENANT) uploaderName else null
-            val resolvedLeaseId = lease?.id ?: unit.currentLeaseId
-            val resolvedTenantVisible = if (uploaderRole == UserRole.TENANT) true else tenantVisible
-
-            if (uploaderRole == UserRole.TENANT) {
-                require(documentType == DocumentType.PAYMENT_RECEIPT || documentType == DocumentType.OTHER) {
-                    "Tenants can upload payment receipts or supporting documents only."
-                }
-                require(!resolvedLeaseId.isNullOrBlank() && resolvedTenantUid == uid) {
-                    "An active lease linked to your account is required before uploading documents."
-                }
-            }
-
-            val doc = ScannedDocument(
-                id = docRef.id,
-                orgId = unit.orgId,
-                propertyId = unit.propertyId,
-                propertyName = unit.propertyName,
-                unitId = unit.id,
-                unitNumber = unit.unitNumber,
-                ownerUid = unit.ownerUid,
-                managerUids = unit.managerUids,
-                authorizedUids = (unit.authorizedUids + unit.ownerUid).distinct(),
-                leaseId = resolvedLeaseId,
-                tenantUid = resolvedTenantUid,
-                tenantName = resolvedTenantName,
-                paymentId = paymentId,
-                expenseId = expenseId,
-                documentType = documentType.name,
-                title = cleanTitle,
-                notes = notes,
-                filterMode = filterMode.name,
-                pageImageRefs = pageImageRefs,
-                extractedReference = extractedReference,
-                extractedAmountCents = extractedAmountCents,
-                extractedDateText = extractedDateText,
-                extractedSummary = extractedSummary,
-                aiExtracted = aiExtracted,
-                tenantVisible = resolvedTenantVisible,
-                uploadedByUid = uid,
-                uploadedByName = uploaderName,
-                uploadedByRole = uploaderRole.name
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_upload_scanned_doc",
+            attributes = mapOf(
+                "doc_type" to documentType.name,
+                "role" to uploaderRole.name
             )
+        ) {
+            try {
+                val uid = requireUserId()
+                val cleanTitle = title.trim().ifBlank { documentType.label }
+                require(cleanTitle.length in 2..140) { "Document title must be 2–140 characters." }
+                require(unit.id.isNotBlank() && unit.propertyId.isNotBlank() && unit.orgId.isNotBlank()) {
+                    "A valid property unit is required to attach this scan."
+                }
+                require(pageImageRefs.isNotEmpty() && pageImageRefs.size <= ScannedDocument.MAX_PAGES) {
+                    "Attach between 1 and ${ScannedDocument.MAX_PAGES} scanned pages."
+                }
+                val totalChars = pageImageRefs.sumOf { it.length }
+                require(totalChars <= ScannedDocument.MAX_TOTAL_PAYLOAD_CHARS) {
+                    "Scanned document pages exceed the Firestore document size budget."
+                }
+                require(
+                    pageImageRefs.all {
+                        it.startsWith("data:image/jpeg;base64,") && it.length <= ScannedDocument.MAX_SINGLE_PAGE_CHARS
+                    }
+                ) {
+                    "All scanned pages must be compressed JPEG data URIs."
+                }
 
-            docRef.set(doc.toCreateMap()).await()
-
-            runCatching {
-                val audit = AuditLog(
-                    orgId = unit.orgId,
-                    actorUid = uid,
-                    actorName = uploaderName.trim().ifBlank { "RentFlow User" }.take(100),
-                    action = "SCANNED_DOCUMENT_UPLOADED",
-                    entityType = "SCANNED_DOCUMENT",
-                    entityId = docRef.id,
-                    details = "${documentType.label} \"$cleanTitle\" (${pageImageRefs.size} page(s)) attached to ${unit.propertyName} Unit ${unit.unitNumber}."
-                        .take(500)
-                )
-                db.collection("audit_logs").document().set(audit.toCreateMap()).await()
-            }
-
-            runCatching {
-                val notifyRecipient = when {
-                    uploaderRole == UserRole.TENANT -> unit.ownerUid
-                    resolvedTenantVisible && !resolvedTenantUid.isNullOrBlank() && resolvedTenantUid != uid -> resolvedTenantUid
+                val resolvedTenantUid = when {
+                    uploaderRole == UserRole.TENANT -> uid
+                    !lease?.tenantUid.isNullOrBlank() -> lease?.tenantUid
+                    !unit.currentTenantUid.isNullOrBlank() -> unit.currentTenantUid
                     else -> null
                 }
-                if (!notifyRecipient.isNullOrBlank()) {
-                    val notif = AppNotification(
-                        recipientUid = notifyRecipient,
-                        senderUid = uid,
-                        orgId = unit.orgId,
-                        type = if (documentType == DocumentType.PAYMENT_RECEIPT) NotificationType.PAYMENT.name else NotificationType.LEASE.name,
-                        title = if (uploaderRole == UserRole.TENANT) {
-                            "Scanned Receipt Uploaded • Unit ${unit.unitNumber}"
-                        } else {
-                            "Document Shared • $cleanTitle"
-                        }.take(120),
-                        body = if (uploaderRole == UserRole.TENANT) {
-                            "${uploaderName.ifBlank { "Tenant" }} uploaded ${documentType.label}: $cleanTitle (${unit.propertyName} Unit ${unit.unitNumber})."
-                        } else {
-                            "${uploaderName.ifBlank { "Landlord" }} added ${documentType.label} for ${unit.propertyName} Unit ${unit.unitNumber}."
-                        }.take(400),
-                        relatedEntityId = docRef.id
-                    )
-                    db.collection("notifications").document().set(notif.toCreateMap()).await()
-                }
-            }
+                val resolvedTenantName = lease?.tenantName ?: if (uploaderRole == UserRole.TENANT) uploaderName else null
+                val resolvedLeaseId = lease?.id ?: unit.currentLeaseId
+                val resolvedTenantVisible = if (uploaderRole == UserRole.TENANT) true else tenantVisible
 
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+                if (uploaderRole == UserRole.TENANT) {
+                    require(documentType == DocumentType.PAYMENT_RECEIPT || documentType == DocumentType.OTHER) {
+                        "Tenants can upload payment receipts or supporting documents only."
+                    }
+                    require(!resolvedLeaseId.isNullOrBlank() && resolvedTenantUid == uid) {
+                        "An active lease linked to your account is required before uploading documents."
+                    }
+                }
+
+                val doc = ScannedDocument(
+                    id = docRef.id,
+                    orgId = unit.orgId,
+                    propertyId = unit.propertyId,
+                    propertyName = unit.propertyName,
+                    unitId = unit.id,
+                    unitNumber = unit.unitNumber,
+                    ownerUid = unit.ownerUid,
+                    managerUids = unit.managerUids,
+                    authorizedUids = (unit.authorizedUids + unit.ownerUid).distinct(),
+                    leaseId = resolvedLeaseId,
+                    tenantUid = resolvedTenantUid,
+                    tenantName = resolvedTenantName,
+                    paymentId = paymentId,
+                    expenseId = expenseId,
+                    documentType = documentType.name,
+                    title = cleanTitle,
+                    notes = notes,
+                    filterMode = filterMode.name,
+                    pageImageRefs = pageImageRefs,
+                    extractedReference = extractedReference,
+                    extractedAmountCents = extractedAmountCents,
+                    extractedDateText = extractedDateText,
+                    extractedSummary = extractedSummary,
+                    aiExtracted = aiExtracted,
+                    tenantVisible = resolvedTenantVisible,
+                    uploadedByUid = uid,
+                    uploadedByName = uploaderName,
+                    uploadedByRole = uploaderRole.name
+                )
+
+                docRef.set(doc.toCreateMap()).await()
+
+                runCatching {
+                    val audit = AuditLog(
+                        orgId = unit.orgId,
+                        actorUid = uid,
+                        actorName = uploaderName.trim().ifBlank { "RentFlow User" }.take(100),
+                        action = "SCANNED_DOCUMENT_UPLOADED",
+                        entityType = "SCANNED_DOCUMENT",
+                        entityId = docRef.id,
+                        details = "${documentType.label} \"$cleanTitle\" (${pageImageRefs.size} page(s)) attached to ${unit.propertyName} Unit ${unit.unitNumber}."
+                            .take(500)
+                    )
+                    db.collection("audit_logs").document().set(audit.toCreateMap()).await()
+                }
+
+                runCatching {
+                    val notifyRecipient = when {
+                        uploaderRole == UserRole.TENANT -> unit.ownerUid
+                        resolvedTenantVisible && !resolvedTenantUid.isNullOrBlank() && resolvedTenantUid != uid -> resolvedTenantUid
+                        else -> null
+                    }
+                    if (!notifyRecipient.isNullOrBlank()) {
+                        val notif = AppNotification(
+                            recipientUid = notifyRecipient,
+                            senderUid = uid,
+                            orgId = unit.orgId,
+                            type = if (documentType == DocumentType.PAYMENT_RECEIPT) NotificationType.PAYMENT.name else NotificationType.LEASE.name,
+                            title = if (uploaderRole == UserRole.TENANT) {
+                                "Scanned Receipt Uploaded • Unit ${unit.unitNumber}"
+                            } else {
+                                "Document Shared • $cleanTitle"
+                            }.take(120),
+                            body = if (uploaderRole == UserRole.TENANT) {
+                                "${uploaderName.ifBlank { "Tenant" }} uploaded ${documentType.label}: $cleanTitle (${unit.propertyName} Unit ${unit.unitNumber})."
+                            } else {
+                                "${uploaderName.ifBlank { "Landlord" }} added ${documentType.label} for ${unit.propertyName} Unit ${unit.unitNumber}."
+                            }.take(400),
+                            relatedEntityId = docRef.id
+                        )
+                        db.collection("notifications").document().set(notif.toCreateMap()).await()
+                    }
+                }
+
+                Result.success(docRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                Result.failure(e)
+            }
         }
     }
 

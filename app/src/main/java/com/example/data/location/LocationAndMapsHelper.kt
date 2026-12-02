@@ -12,6 +12,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
+import com.example.data.performance.PerformanceMonitor
 import com.example.data.security.AppLog
 import com.example.domain.location.BuildingLocationResolver
 import com.google.android.gms.location.LocationServices
@@ -121,6 +122,9 @@ class MapsSearchHelper(private val context: Context) {
 
     private suspend fun searchViaPlaces(query: String): List<PlaceSuggestion> {
         val client = getOrInitPlacesClient() ?: return emptyList()
+        val trace = PerformanceMonitor.startTrace("net_places_autocomplete")
+        var status = "success"
+        var resultCount = 0L
         return try {
             val token = sessionToken ?: AutocompleteSessionToken.newInstance().also { sessionToken = it }
             val request = FindAutocompletePredictionsRequest.builder()
@@ -129,7 +133,7 @@ class MapsSearchHelper(private val context: Context) {
                 .setQuery(query)
                 .build()
             val response = client.findAutocompletePredictions(request).await()
-            response.autocompletePredictions.take(6).map { prediction ->
+            val suggestions = response.autocompletePredictions.take(6).map { prediction ->
                 PlaceSuggestion(
                     id = prediction.placeId,
                     primaryText = prediction.getPrimaryText(null).toString(),
@@ -138,21 +142,33 @@ class MapsSearchHelper(private val context: Context) {
                     placeId = prediction.placeId
                 )
             }
+            resultCount = suggestions.size.toLong()
+            if (suggestions.isEmpty()) status = "empty"
+            suggestions
         } catch (e: CancellationException) {
+            status = "cancelled"
             throw e
         } catch (e: Exception) {
+            status = "error"
             AppLog.w(TAG, "Places autocomplete query failed", e)
             emptyList()
+        } finally {
+            trace.putAttribute("status", status)
+            trace.putMetric("result_count", resultCount)
+            trace.stop()
         }
     }
 
     private suspend fun searchViaGeocoder(query: String): List<PlaceSuggestion> = withContext(Dispatchers.IO) {
-        runCatching {
-            if (!Geocoder.isPresent()) return@runCatching emptyList()
+        if (!Geocoder.isPresent()) return@withContext emptyList()
+        val trace = PerformanceMonitor.startTrace("net_geocoder_search")
+        var status = "success"
+        var resultCount = 0L
+        try {
             val geocoder = Geocoder(appContext, Locale.getDefault())
             val kenyaQuery = if (query.contains("kenya", ignoreCase = true)) query else "$query, Kenya"
             val addresses = geocodeFromName(geocoder, kenyaQuery, maxResults = 5)
-            addresses.mapIndexedNotNull { idx, addr ->
+            val suggestions = addresses.mapIndexedNotNull { idx, addr ->
                 val lat = addr.latitude
                 val lng = addr.longitude
                 if (!BuildingLocationResolver.hasValidCoordinates(lat, lng)) return@mapIndexedNotNull null
@@ -178,7 +194,20 @@ class MapsSearchHelper(private val context: Context) {
                     addressLine = addr.thoroughfare ?: addr.featureName
                 )
             }
-        }.getOrDefault(emptyList())
+            resultCount = suggestions.size.toLong()
+            if (suggestions.isEmpty()) status = "empty"
+            suggestions
+        } catch (e: CancellationException) {
+            status = "cancelled"
+            throw e
+        } catch (_: Exception) {
+            status = "error"
+            emptyList()
+        } finally {
+            trace.putAttribute("status", status)
+            trace.putMetric("result_count", resultCount)
+            trace.stop()
+        }
     }
 
     suspend fun resolveSuggestion(suggestion: PlaceSuggestion): ResolvedPickedLocation? {
@@ -197,6 +226,8 @@ class MapsSearchHelper(private val context: Context) {
         }
         val pid = suggestion.placeId ?: return null
         val client = getOrInitPlacesClient() ?: return null
+        val trace = PerformanceMonitor.startTrace("net_places_fetch_details")
+        var status = "success"
         return try {
             val fields = listOf(
                 Place.Field.ID,
@@ -211,7 +242,11 @@ class MapsSearchHelper(private val context: Context) {
             val response = client.fetchPlace(request).await()
             sessionToken = null
             val place = response.place
-            val latLng: LatLng = place.location ?: return null
+            val latLng: LatLng? = place.location
+            if (latLng == null) {
+                status = "empty"
+                return null
+            }
             val components = place.addressComponents?.asList().orEmpty()
             val locality = components.firstOrNull { "locality" in it.types }?.name
             val sublocality = components.firstOrNull {
@@ -231,30 +266,51 @@ class MapsSearchHelper(private val context: Context) {
                 addressLine = route ?: place.displayName ?: suggestion.primaryText
             )
         } catch (e: CancellationException) {
+            status = "cancelled"
             throw e
         } catch (e: Exception) {
+            status = "error"
             AppLog.w(TAG, "FetchPlace failed", e)
             null
+        } finally {
+            trace.putAttribute("status", status)
+            trace.stop()
         }
     }
 
     suspend fun reverseGeocode(latitude: Double, longitude: Double): ResolvedPickedLocation? = withContext(Dispatchers.IO) {
-        runCatching {
-            if (!Geocoder.isPresent()) return@runCatching null
+        if (!Geocoder.isPresent()) return@withContext null
+        val trace = PerformanceMonitor.startTrace("net_geocoder_reverse")
+        var status = "success"
+        try {
             val geocoder = Geocoder(appContext, Locale.getDefault())
             val addresses = geocodeFromLocation(geocoder, latitude, longitude, maxResults = 1)
-            val addr = addresses.firstOrNull() ?: return@runCatching null
-            ResolvedPickedLocation(
-                latitude = latitude,
-                longitude = longitude,
-                formattedAddress = buildAddressLine(addr),
-                placeId = null,
-                city = addr.locality ?: addr.subAdminArea,
-                county = cleanCountyName(addr.adminArea),
-                neighborhood = addr.subLocality ?: addr.featureName,
-                addressLine = addr.thoroughfare ?: addr.featureName
-            )
-        }.getOrNull()
+            val addr = addresses.firstOrNull()
+            if (addr == null) {
+                status = "empty"
+                null
+            } else {
+                ResolvedPickedLocation(
+                    latitude = latitude,
+                    longitude = longitude,
+                    formattedAddress = buildAddressLine(addr),
+                    placeId = null,
+                    city = addr.locality ?: addr.subAdminArea,
+                    county = cleanCountyName(addr.adminArea),
+                    neighborhood = addr.subLocality ?: addr.featureName,
+                    addressLine = addr.thoroughfare ?: addr.featureName
+                )
+            }
+        } catch (e: CancellationException) {
+            status = "cancelled"
+            throw e
+        } catch (_: Exception) {
+            status = "error"
+            null
+        } finally {
+            trace.putAttribute("status", status)
+            trace.stop()
+        }
     }
 
     @Suppress("DEPRECATION")

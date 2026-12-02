@@ -1501,7 +1501,7 @@ private fun UnitsMatrixTab(
                                     modifier = Modifier.testTag("unit_filter_all")
                                 )
                             }
-                            items(UnitStatus.entries) { st ->
+                            items(UnitStatus.entries, key = { it.name }) { st ->
                                 val count = allUnits.count { it.statusEnum() == st }
                                 FilterChip(
                                     selected = filterState.status == st,

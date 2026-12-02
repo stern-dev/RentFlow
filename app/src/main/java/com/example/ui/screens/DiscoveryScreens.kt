@@ -195,7 +195,7 @@ fun PropertyDiscoveryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(bottom = 8.dp)
                 ) {
-                    items(kenyanCities) { city ->
+                    items(kenyanCities, key = { it }) { city ->
                         FilterChip(
                             selected = filters.selectedCity == city,
                             onClick = { viewModel.updateCity(city) },
@@ -248,7 +248,7 @@ fun PropertyDiscoveryScreen(
 
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(kenyanCities) { city ->
+                        items(kenyanCities, key = { it }) { city ->
                             FilterChip(
                                 selected = filters.selectedCity == city,
                                 onClick = { viewModel.updateCity(city) },
@@ -297,7 +297,7 @@ fun PropertyDiscoveryScreen(
                                 label = { Text("All Types") }
                             )
                         }
-                        items(PropertyCategory.entries) { cat ->
+                        items(PropertyCategory.entries, key = { it.name }) { cat ->
                             FilterChip(
                                 selected = filters.selectedCategory == cat.name,
                                 onClick = { viewModel.updateCategory(cat.name) },
@@ -464,7 +464,8 @@ fun PropertyDiscoveryScreen(
             ) {
                 if (unit.imageRefs.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(unit.imageRefs) { uri ->
+                        items(unit.imageRefs.indices.toList(), key = { idx -> "${unit.id}_$idx" }) { idx ->
+                            val uri = unit.imageRefs[idx]
                             AsyncImage(
                                 model = uri,
                                 contentDescription = "${unit.propertyName} photo",

@@ -84,10 +84,23 @@ object MaintenancePhotoProcessor {
         return runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
     }
 
-    fun decodeDataUriToImageBitmap(ref: String): ImageBitmap? {
+    fun decodeDataUriToImageBitmap(ref: String, maxDimPx: Int = 1280): ImageBitmap? {
         val bytes = decodeDataUriBytes(ref) ?: return null
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        return bitmap.asImageBitmap()
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        val srcWidth = boundsOpts.outWidth
+        val srcHeight = boundsOpts.outHeight
+        if (srcWidth <= 0 || srcHeight <= 0) return null
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(srcWidth, srcHeight, maxDimPx)
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val bounded = scaleDownIfNeeded(decoded, maxDimPx)
+        if (bounded !== decoded) {
+            decoded.recycle()
+        }
+        return bounded.asImageBitmap()
     }
 
     fun estimateDataUriKb(ref: String): Int? {

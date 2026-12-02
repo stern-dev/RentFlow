@@ -94,6 +94,7 @@ import com.example.data.repository.DocumentScannerRepository
 import com.example.data.repository.FinanceRepository
 import com.example.data.repository.HandoverRepository
 import com.example.data.repository.MoveInChecklistRepository
+import com.example.data.repository.MpesaCapturePreferences
 import com.example.data.repository.MpesaCapturePreferencesRepository
 import com.example.data.repository.MpesaReceiptRepository
 import com.example.data.repository.OperationsRepository
@@ -158,6 +159,8 @@ import com.example.ui.screens.TenantDashboardScreen
 import com.example.ui.screens.TenantMaintenanceScreen
 import com.example.ui.screens.TenantPaymentsScreen
 import com.example.ui.screens.WelcomeOnboardingScreen
+import com.example.ui.performance.ReportRentFlowStartupReady
+import com.example.ui.performance.TrackScreenPerformance
 import com.example.ui.viewmodel.AdminViewModel
 import com.example.ui.viewmodel.AuthSessionState
 import com.example.ui.viewmodel.AuthViewModel
@@ -166,6 +169,7 @@ import com.example.ui.viewmodel.LandlordViewModel
 import com.example.ui.viewmodel.MpesaReconcileViewModel
 import com.example.ui.viewmodel.OperationsViewModel
 import com.example.ui.viewmodel.PaymentMethodViewModel
+import com.example.ui.viewmodel.RoleScopePolicy
 import com.example.ui.viewmodel.TenantViewModel
 import com.example.ui.viewmodel.UiState
 
@@ -218,6 +222,13 @@ fun RentFlowApp(
     if (user == null) {
         if (browsingPublicListings) {
             BackHandler { browsingPublicListings = false }
+            TrackScreenPerformance(screenName = "public_discovery", roleName = "GUEST")
+            ReportRentFlowStartupReady(
+                ready = true,
+                entryScreen = "public_discovery",
+                roleName = "GUEST",
+                isAuthenticated = false
+            )
             val publicDiscoveryVm: DiscoveryViewModel = viewModel(
                 key = "public_discovery",
                 factory = object : ViewModelProvider.Factory {
@@ -235,11 +246,25 @@ fun RentFlowApp(
                 onRequireAuthToApply = { browsingPublicListings = false }
             )
         } else if (showWelcomeIntro && authSessionState !is AuthSessionState.SigningIn) {
+            TrackScreenPerformance(screenName = "welcome_onboarding", roleName = "GUEST")
+            ReportRentFlowStartupReady(
+                ready = true,
+                entryScreen = "welcome_onboarding",
+                roleName = "GUEST",
+                isAuthenticated = false
+            )
             WelcomeOnboardingScreen(
                 onFinish = { showWelcomeIntro = false },
                 onSkip = { showWelcomeIntro = false }
             )
         } else {
+            TrackScreenPerformance(screenName = "auth", roleName = "GUEST")
+            ReportRentFlowStartupReady(
+                ready = authSessionState !is AuthSessionState.SigningIn,
+                entryScreen = "auth",
+                roleName = "GUEST",
+                isAuthenticated = false
+            )
             AuthScreen(
                 onAuthSuccess = { browsingPublicListings = false },
                 onBrowsePublicListings = { browsingPublicListings = true },
@@ -269,6 +294,13 @@ fun RentFlowApp(
             )
         }
     } else if (!isEmailVerified) {
+        TrackScreenPerformance(screenName = "email_verification", roleName = "UNVERIFIED")
+        ReportRentFlowStartupReady(
+            ready = true,
+            entryScreen = "email_verification",
+            roleName = "UNVERIFIED",
+            isAuthenticated = true
+        )
         EmailVerificationScreen(
             email = user.email.orEmpty(),
             isBusy = verificationBusy,
@@ -379,6 +411,13 @@ private fun AuthenticatedRentFlowShell(
             val profile = st.data
             if (profile == null) {
                 val detectedInvites = (incomingInvitesState as? UiState.Success)?.data ?: emptyList()
+                TrackScreenPerformance(screenName = "role_onboarding", roleName = "NEW_USER")
+                ReportRentFlowStartupReady(
+                    ready = true,
+                    entryScreen = "role_onboarding",
+                    roleName = "NEW_USER",
+                    isAuthenticated = true
+                )
                 RoleOnboardingScreen(
                     isBusy = busy,
                     errorText = authFeedback,
@@ -389,6 +428,12 @@ private fun AuthenticatedRentFlowShell(
                     onSignOut = onSignOut
                 )
             } else if (profile.suspended) {
+                ReportRentFlowStartupReady(
+                    ready = true,
+                    entryScreen = "account_suspended",
+                    roleName = profile.activeRoleEnum().name,
+                    isAuthenticated = true
+                )
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     EmptyStateCard(
                         title = "Account Suspended",
@@ -478,93 +523,6 @@ private fun RoleRoutedWorkspace(
     onClearAppLockOnSignOut: () -> Unit,
     onSignOut: () -> Unit
 ) {
-    val discoveryVm: DiscoveryViewModel = viewModel(
-        key = "disc_$uid",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = DiscoveryViewModel(propertyRepo, uid) as T
-        }
-    )
-    val landlordVm: LandlordViewModel = viewModel(
-        key = "landlord_$uid",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                LandlordViewModel(
-                    propertyRepo,
-                    financeRepo,
-                    opsRepo,
-                    uid,
-                    handoverRepo = handoverRepo,
-                    conditionChecklistRepo = conditionChecklistRepo,
-                    documentRepo = documentRepo,
-                    paymentReceiptRepo = paymentReceiptRepo,
-                    annotationRepo = annotationRepo
-                ) as T
-        }
-    )
-    val resolvedOrgId = remember(profile.activeOrgId, organizations) {
-        profile.activeOrgId?.takeIf { id -> organizations.any { it.id == id } }
-            ?: organizations.firstOrNull()?.id
-    }
-    LaunchedEffect(resolvedOrgId) {
-        landlordVm.setActiveOrgId(resolvedOrgId)
-    }
-    val activeOrgId by landlordVm.activeOrgId.collectAsStateWithLifecycle()
-    val activeOrganization = remember(activeOrgId, organizations) {
-        organizations.firstOrNull { it.id == activeOrgId } ?: organizations.firstOrNull()
-    }
-    LaunchedEffect(activeOrganization?.id) {
-        authViewModel.setActiveInviteOrgId(activeOrganization?.id)
-    }
-    val tenantVm: TenantViewModel = viewModel(
-        key = "tenant_$uid",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                TenantViewModel(
-                    propertyRepo,
-                    financeRepo,
-                    opsRepo,
-                    uid,
-                    handoverRepo = handoverRepo,
-                    conditionChecklistRepo = conditionChecklistRepo,
-                    documentRepo = documentRepo,
-                    paymentReceiptRepo = paymentReceiptRepo,
-                    annotationRepo = annotationRepo
-                ) as T
-        }
-    )
-    val opsVm: OperationsViewModel = viewModel(
-        key = "ops_$uid",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = OperationsViewModel(opsRepo, uid) as T
-        }
-    )
-    val adminVm: AdminViewModel = viewModel(
-        key = "admin_$uid",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = AdminViewModel(userOrgRepo, uid, authViewModel.isBootstrappedAdmin) as T
-        }
-    )
-    val paymentMethodVm: PaymentMethodViewModel = viewModel(
-        key = "pm_$uid",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = PaymentMethodViewModel(paymentMethodRepo, uid) as T
-        }
-    )
-    val mpesaReconcileVm: MpesaReconcileViewModel = viewModel(
-        key = "mpesa_$uid",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                MpesaReconcileViewModel(mpesaReceiptRepo, financeRepo, mpesaPrefsRepo, uid) as T
-        }
-    )
-
     val activeRole = profile.activeRoleEnum()
     val navItems = remember(activeRole) {
         when (activeRole) {
@@ -622,6 +580,147 @@ private fun RoleRoutedWorkspace(
     var moreSubTab by remember { mutableStateOf(0) } // 0=Profile, 1=Discover, 2=Messages
     var tenantAccountSubTab by remember { mutableStateOf(0) } // 0=Profile, 1=Messages
 
+    val activeTrackedScreen = when {
+        showMpesaReconcileOverlay -> "mpesa_reconcile_overlay"
+        showPaymentMethodsOverlay -> "payment_methods_overlay"
+        showNotificationsOverlay -> "notifications_overlay"
+        currentRoute == "more" && moreSubTab == 1 -> "landlord_public_listings"
+        currentRoute == "inbox_profile" && tenantAccountSubTab == 1 -> "tenant_messages"
+        else -> currentRoute
+    }
+    TrackScreenPerformance(screenName = activeTrackedScreen, roleName = activeRole.name)
+    ReportRentFlowStartupReady(
+        ready = true,
+        entryScreen = activeTrackedScreen,
+        roleName = activeRole.name,
+        isAuthenticated = true
+    )
+
+    val collectLandlord = RoleScopePolicy.shouldCollectLandlord(activeRole)
+    val collectTenant = RoleScopePolicy.shouldCollectTenant(activeRole)
+    val collectAdmin = RoleScopePolicy.shouldCollectAdmin(activeRole)
+    val collectDiscovery = RoleScopePolicy.shouldCollectDiscovery(
+        role = activeRole,
+        landlordViewingPublicListings = currentRoute == "more" && moreSubTab == 1
+    )
+    val collectFinanceChannels = RoleScopePolicy.shouldCollectFinanceChannels(
+        role = activeRole,
+        showPaymentMethodsOverlay = showPaymentMethodsOverlay,
+        showMpesaReconcileOverlay = showMpesaReconcileOverlay,
+        currentRoute = currentRoute,
+        hasPendingSharedSms = !pendingSharedSmsText.isNullOrBlank()
+    )
+
+    val opsVm: OperationsViewModel = viewModel(
+        key = "ops_$uid",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = OperationsViewModel(opsRepo, uid) as T
+        }
+    )
+
+    val discoveryVm: DiscoveryViewModel? = if (collectDiscovery) {
+        viewModel(
+            key = "disc_$uid",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = DiscoveryViewModel(propertyRepo, uid) as T
+            }
+        )
+    } else null
+
+    val landlordVm: LandlordViewModel? = if (collectLandlord) {
+        viewModel(
+            key = "landlord_$uid",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    LandlordViewModel(
+                        propertyRepo,
+                        financeRepo,
+                        opsRepo,
+                        uid,
+                        handoverRepo = handoverRepo,
+                        conditionChecklistRepo = conditionChecklistRepo,
+                        documentRepo = documentRepo,
+                        paymentReceiptRepo = paymentReceiptRepo,
+                        annotationRepo = annotationRepo
+                    ) as T
+            }
+        )
+    } else null
+
+    val resolvedOrgId = remember(profile.activeOrgId, organizations) {
+        profile.activeOrgId?.takeIf { id -> organizations.any { it.id == id } }
+            ?: organizations.firstOrNull()?.id
+    }
+    LaunchedEffect(landlordVm, resolvedOrgId) {
+        landlordVm?.setActiveOrgId(resolvedOrgId)
+    }
+    val activeOrgId = if (landlordVm != null) {
+        val id by landlordVm.activeOrgId.collectAsStateWithLifecycle()
+        id
+    } else resolvedOrgId
+    val activeOrganization = remember(activeOrgId, organizations) {
+        organizations.firstOrNull { it.id == activeOrgId } ?: organizations.firstOrNull()
+    }
+    LaunchedEffect(collectLandlord, activeOrganization?.id) {
+        authViewModel.setActiveInviteOrgId(if (collectLandlord) activeOrganization?.id else null)
+    }
+
+    val tenantVm: TenantViewModel? = if (collectTenant) {
+        viewModel(
+            key = "tenant_$uid",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    TenantViewModel(
+                        propertyRepo,
+                        financeRepo,
+                        opsRepo,
+                        uid,
+                        handoverRepo = handoverRepo,
+                        conditionChecklistRepo = conditionChecklistRepo,
+                        documentRepo = documentRepo,
+                        paymentReceiptRepo = paymentReceiptRepo,
+                        annotationRepo = annotationRepo
+                    ) as T
+            }
+        )
+    } else null
+
+    val adminVm: AdminViewModel? = if (collectAdmin) {
+        viewModel(
+            key = "admin_$uid",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    AdminViewModel(userOrgRepo, uid, authViewModel.isBootstrappedAdmin) as T
+            }
+        )
+    } else null
+
+    val paymentMethodVm: PaymentMethodViewModel? = if (collectFinanceChannels) {
+        viewModel(
+            key = "pm_$uid",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = PaymentMethodViewModel(paymentMethodRepo, uid) as T
+            }
+        )
+    } else null
+
+    val mpesaReconcileVm: MpesaReconcileViewModel? = if (collectFinanceChannels) {
+        viewModel(
+            key = "mpesa_$uid",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    MpesaReconcileViewModel(mpesaReceiptRepo, financeRepo, mpesaPrefsRepo, uid) as T
+            }
+        )
+    } else null
+
     val context = LocalContext.current
     val fcmTokenRepo = remember(context) { FcmTokenRepository(context.applicationContext) }
     var requestedNotificationPermission by remember(uid) { mutableStateOf(false) }
@@ -645,7 +744,10 @@ private fun RoleRoutedWorkspace(
         fcmTokenRepo.syncCurrentToken(profile)
     }
 
-    val tenantInvoicesState by tenantVm.invoices.collectAsStateWithLifecycle()
+    val tenantInvoicesState = if (tenantVm != null) {
+        val st by tenantVm.invoices.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
     val tenantInvoicesList = (tenantInvoicesState as? UiState.Success)?.data ?: emptyList()
     val tenantSchedulePlans = remember(activeRole, profile.notifyRentDue, tenantInvoicesList) {
         if (activeRole == UserRole.TENANT && profile.notifyRentDue) {
@@ -865,33 +967,52 @@ private fun RoleRoutedWorkspace(
     val appScope = rememberCoroutineScope()
 
     val authFb by authViewModel.feedback.collectAsStateWithLifecycle()
-    val discFb by discoveryVm.feedback.collectAsStateWithLifecycle()
-    val landFb by landlordVm.feedback.collectAsStateWithLifecycle()
-    val tenFb by tenantVm.feedback.collectAsStateWithLifecycle()
     val opsFb by opsVm.feedback.collectAsStateWithLifecycle()
-    val admFb by adminVm.feedback.collectAsStateWithLifecycle()
-    val pmFb by paymentMethodVm.feedback.collectAsStateWithLifecycle()
-    val mpesaFb by mpesaReconcileVm.feedback.collectAsStateWithLifecycle()
+    val discFb = if (discoveryVm != null) {
+        val fb by discoveryVm.feedback.collectAsStateWithLifecycle()
+        fb
+    } else null
+    val landFb = if (landlordVm != null) {
+        val fb by landlordVm.feedback.collectAsStateWithLifecycle()
+        fb
+    } else null
+    val tenFb = if (tenantVm != null) {
+        val fb by tenantVm.feedback.collectAsStateWithLifecycle()
+        fb
+    } else null
+    val admFb = if (adminVm != null) {
+        val fb by adminVm.feedback.collectAsStateWithLifecycle()
+        fb
+    } else null
+    val pmFb = if (paymentMethodVm != null) {
+        val fb by paymentMethodVm.feedback.collectAsStateWithLifecycle()
+        fb
+    } else null
+    val mpesaFb = if (mpesaReconcileVm != null) {
+        val fb by mpesaReconcileVm.feedback.collectAsStateWithLifecycle()
+        fb
+    } else null
 
     LaunchedEffect(authFb, discFb, landFb, tenFb, opsFb, admFb, pmFb, mpesaFb) {
         val msg = authFb ?: discFb ?: landFb ?: tenFb ?: opsFb ?: admFb ?: pmFb ?: mpesaFb
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             authViewModel.clearFeedback()
-            discoveryVm.clearFeedback()
-            landlordVm.clearFeedback()
-            tenantVm.clearFeedback()
+            discoveryVm?.clearFeedback()
+            landlordVm?.clearFeedback()
+            tenantVm?.clearFeedback()
             opsViewModelClear(opsVm)
-            adminVm.clearFeedback()
-            paymentMethodVm.clearFeedback()
-            mpesaReconcileVm.clearFeedback()
+            adminVm?.clearFeedback()
+            paymentMethodVm?.clearFeedback()
+            mpesaReconcileVm?.clearFeedback()
         }
     }
 
-    LaunchedEffect(pendingSharedSmsText, activeRole) {
+    LaunchedEffect(pendingSharedSmsText, activeRole, mpesaReconcileVm) {
         val shared = pendingSharedSmsText?.trim().orEmpty()
-        if (shared.isNotBlank()) {
-            mpesaReconcileVm.stageSmsText(shared, MpesaCaptureSource.SHARE_INTENT) { staged ->
+        val reconciler = mpesaReconcileVm
+        if (shared.isNotBlank() && reconciler != null) {
+            reconciler.stageSmsText(shared, MpesaCaptureSource.SHARE_INTENT) { staged ->
                 if (activeRole == UserRole.LANDLORD || activeRole == UserRole.PROPERTY_MANAGER) {
                     showNotificationsOverlay = false
                     showPaymentMethodsOverlay = false
@@ -932,16 +1053,40 @@ private fun RoleRoutedWorkspace(
         BackHandler { showMpesaReconcileOverlay = false }
     }
 
-    val paymentMethodsState by paymentMethodVm.methods.collectAsStateWithLifecycle()
-    val selectedPaymentMethodId by paymentMethodVm.selectedMethodId.collectAsStateWithLifecycle()
-    val paymentMethodBusy by paymentMethodVm.busy.collectAsStateWithLifecycle()
+    val paymentMethodsState = if (paymentMethodVm != null) {
+        val st by paymentMethodVm.methods.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val selectedPaymentMethodId = if (paymentMethodVm != null) {
+        val id by paymentMethodVm.selectedMethodId.collectAsStateWithLifecycle()
+        id
+    } else null
+    val paymentMethodBusy = if (paymentMethodVm != null) {
+        val b by paymentMethodVm.busy.collectAsStateWithLifecycle()
+        b
+    } else false
     val savedMethodsCount = ((paymentMethodsState as? UiState.Success)?.data ?: emptyList()).size
 
-    val tenantActiveUnit by tenantVm.activeUnit.collectAsStateWithLifecycle()
-    val tenantActiveLease by tenantVm.activeLease.collectAsStateWithLifecycle()
-    val tenantLinkedLeases by tenantVm.linkedLeases.collectAsStateWithLifecycle()
-    val landlordPropertiesState by landlordVm.properties.collectAsStateWithLifecycle()
-    val landlordUnitsState by landlordVm.units.collectAsStateWithLifecycle()
+    val tenantActiveUnit = if (tenantVm != null) {
+        val unit by tenantVm.activeUnit.collectAsStateWithLifecycle()
+        unit
+    } else null
+    val tenantActiveLease = if (tenantVm != null) {
+        val lease by tenantVm.activeLease.collectAsStateWithLifecycle()
+        lease
+    } else null
+    val tenantLinkedLeases = if (tenantVm != null) {
+        val list by tenantVm.linkedLeases.collectAsStateWithLifecycle()
+        list
+    } else emptyList()
+    val landlordPropertiesState = if (landlordVm != null) {
+        val st by landlordVm.properties.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val landlordUnitsState = if (landlordVm != null) {
+        val st by landlordVm.units.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
 
     val propertyMpesaSuggestions = remember(activeRole, tenantActiveUnit, tenantActiveLease, landlordPropertiesState, activeOrganization) {
         buildList {
@@ -1015,19 +1160,43 @@ private fun RoleRoutedWorkspace(
         }
     }
 
-    val tenantLeases by tenantVm.leases.collectAsStateWithLifecycle()
-    val landlordLeases by landlordVm.leases.collectAsStateWithLifecycle()
+    val tenantLeases = if (tenantVm != null) {
+        val st by tenantVm.leases.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val landlordLeases = if (landlordVm != null) {
+        val st by landlordVm.leases.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
     val knownLeases = when (activeRole) {
         UserRole.TENANT -> (tenantLeases as? UiState.Success)?.data ?: emptyList()
         else -> (landlordLeases as? UiState.Success)?.data ?: emptyList()
     }
 
-    val mpesaReceiptsState by mpesaReconcileVm.receipts.collectAsStateWithLifecycle()
-    val mpesaCapturePrefs by mpesaReconcileVm.capturePrefs.collectAsStateWithLifecycle()
-    val mpesaReconcileBusy by mpesaReconcileVm.busy.collectAsStateWithLifecycle()
-    val landlordPaymentsState by landlordVm.payments.collectAsStateWithLifecycle()
-    val landlordInvoicesState by landlordVm.invoices.collectAsStateWithLifecycle()
-    val tenantPaymentsState by tenantVm.payments.collectAsStateWithLifecycle()
+    val mpesaReceiptsState = if (mpesaReconcileVm != null) {
+        val st by mpesaReconcileVm.receipts.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val mpesaCapturePrefs = if (mpesaReconcileVm != null) {
+        val prefs by mpesaReconcileVm.capturePrefs.collectAsStateWithLifecycle()
+        prefs
+    } else MpesaCapturePreferences()
+    val mpesaReconcileBusy = if (mpesaReconcileVm != null) {
+        val b by mpesaReconcileVm.busy.collectAsStateWithLifecycle()
+        b
+    } else false
+    val landlordPaymentsState = if (landlordVm != null) {
+        val st by landlordVm.payments.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val landlordInvoicesState = if (landlordVm != null) {
+        val st by landlordVm.invoices.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val tenantPaymentsState = if (tenantVm != null) {
+        val st by tenantVm.payments.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
 
     val allMpesaReceipts = (mpesaReceiptsState as? UiState.Success)?.data ?: emptyList()
     val landlordPaymentList = (landlordPaymentsState as? UiState.Success)?.data ?: emptyList()
@@ -1051,7 +1220,10 @@ private fun RoleRoutedWorkspace(
     }
 
     val incomingInvitesState by authViewModel.incomingInvites.collectAsStateWithLifecycle()
-    val orgInvitesState by authViewModel.orgInvites.collectAsStateWithLifecycle()
+    val orgInvitesState = if (collectLandlord) {
+        val st by authViewModel.orgInvites.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
     val incomingInvites = (incomingInvitesState as? UiState.Success)?.data ?: emptyList()
     val orgInvites = (orgInvitesState as? UiState.Success)?.data ?: emptyList()
     val pendingInviteCount = remember(incomingInvites) {
@@ -1130,159 +1302,176 @@ private fun RoleRoutedWorkspace(
                                 .then(contentPaddingModifier)
                         ) {
                         if (showMpesaReconcileOverlay) {
-                            MpesaReconcileScreen(
-                                evaluations = stagedMpesaEvaluations,
-                                leases = landlordLeaseList,
-                                autoCaptureEnabled = mpesaCapturePrefs.autoCaptureEnabled,
-                                listenerEnabled = mpesaListenerEnabled,
-                                isBusy = mpesaReconcileBusy,
-                                onToggleAutoCapture = { mpesaReconcileVm.setAutoCaptureEnabled(it) },
-                                onOpenNotificationSettings = {
-                                    MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
-                                },
-                                onStageSmsBatch = { rawBatch, onDone ->
-                                    mpesaReconcileVm.stageSmsText(rawBatch, MpesaCaptureSource.MANUAL_PASTE) {
-                                        onDone()
-                                    }
-                                },
-                                onApproveMatched = { eval ->
-                                    mpesaReconcileVm.approveMatchedReceipt(
-                                        evaluation = eval,
-                                        invoices = landlordInvoiceList,
-                                        actorName = profile.fullName
-                                    )
-                                },
-                                onReconcileToLease = { receipt, lease ->
-                                    mpesaReconcileVm.reconcileUnmatchedToLease(
-                                        receipt = receipt,
-                                        lease = lease,
-                                        invoices = landlordInvoiceList,
-                                        actorName = profile.fullName
-                                    )
-                                },
-                                onMarkAlreadyVerified = { eval ->
-                                    mpesaReconcileVm.markAlreadyVerifiedReconciled(eval)
-                                },
-                                onDismissReceipt = { receipt ->
-                                    mpesaReconcileVm.dismissReceipt(receipt)
-                                },
-                                onReopenReceipt = { receipt ->
-                                    mpesaReconcileVm.reopenReceipt(receipt)
-                                },
-                                onBack = { showMpesaReconcileOverlay = false }
-                            )
+                            mpesaReconcileVm?.let { reconciler ->
+                                MpesaReconcileScreen(
+                                    evaluations = stagedMpesaEvaluations,
+                                    leases = landlordLeaseList,
+                                    autoCaptureEnabled = mpesaCapturePrefs.autoCaptureEnabled,
+                                    listenerEnabled = mpesaListenerEnabled,
+                                    isBusy = mpesaReconcileBusy,
+                                    onToggleAutoCapture = { reconciler.setAutoCaptureEnabled(it) },
+                                    onOpenNotificationSettings = {
+                                        MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
+                                    },
+                                    onStageSmsBatch = { rawBatch, onDone ->
+                                        reconciler.stageSmsText(rawBatch, MpesaCaptureSource.MANUAL_PASTE) {
+                                            onDone()
+                                        }
+                                    },
+                                    onApproveMatched = { eval ->
+                                        reconciler.approveMatchedReceipt(
+                                            evaluation = eval,
+                                            invoices = landlordInvoiceList,
+                                            actorName = profile.fullName
+                                        )
+                                    },
+                                    onReconcileToLease = { receipt, lease ->
+                                        reconciler.reconcileUnmatchedToLease(
+                                            receipt = receipt,
+                                            lease = lease,
+                                            invoices = landlordInvoiceList,
+                                            actorName = profile.fullName
+                                        )
+                                    },
+                                    onMarkAlreadyVerified = { eval ->
+                                        reconciler.markAlreadyVerifiedReconciled(eval)
+                                    },
+                                    onDismissReceipt = { receipt ->
+                                        reconciler.dismissReceipt(receipt)
+                                    },
+                                    onReopenReceipt = { receipt ->
+                                        reconciler.reopenReceipt(receipt)
+                                    },
+                                    onBack = { showMpesaReconcileOverlay = false }
+                                )
+                            }
                         } else if (showPaymentMethodsOverlay) {
-                            PaymentMethodSelectionScreen(
-                                methodsState = paymentMethodsState,
-                                selectedMethodId = selectedPaymentMethodId,
-                                userRole = activeRole,
-                                propertySuggestions = propertyMpesaSuggestions,
-                                isBusy = paymentMethodBusy,
-                                onBack = { showPaymentMethodsOverlay = false },
-                                onSelectMethod = { paymentMethodVm.selectMethod(it.id) },
-                                onConfirmUseMethod = { chosen ->
-                                    paymentMethodVm.selectMethod(chosen.id)
-                                    showPaymentMethodsOverlay = false
-                                },
-                                onSaveMethod = { existingId, label, channel, scope, pb, acct, till, phone, bankName, bankAcct, makeDef, smsVer, smsRef, onDone ->
-                                    paymentMethodVm.saveMethod(
-                                        existingMethodId = existingId,
-                                        label = label,
-                                        channelType = channel,
-                                        roleScope = scope,
-                                        paybillNumber = pb,
-                                        accountReference = acct,
-                                        tillNumber = till,
-                                        phoneNumber = phone,
-                                        bankName = bankName,
-                                        bankAccountNumber = bankAcct,
-                                        defaultMethod = makeDef,
-                                        smsVerified = smsVer,
-                                        smsSampleRef = smsRef
-                                    ) {
-                                        onDone()
-                                    }
-                                },
-                                onSetDefaultMethod = { paymentMethodVm.setDefaultMethod(it) },
-                                onDeleteMethod = { paymentMethodVm.deleteMethod(it) }
-                            )
+                            paymentMethodVm?.let { pmVm ->
+                                PaymentMethodSelectionScreen(
+                                    methodsState = paymentMethodsState,
+                                    selectedMethodId = selectedPaymentMethodId,
+                                    userRole = activeRole,
+                                    propertySuggestions = propertyMpesaSuggestions,
+                                    isBusy = paymentMethodBusy,
+                                    onBack = { showPaymentMethodsOverlay = false },
+                                    onSelectMethod = { pmVm.selectMethod(it.id) },
+                                    onConfirmUseMethod = { chosen ->
+                                        pmVm.selectMethod(chosen.id)
+                                        showPaymentMethodsOverlay = false
+                                    },
+                                    onSaveMethod = { existingId, label, channel, scope, pb, acct, till, phone, bankName, bankAcct, makeDef, smsVer, smsRef, onDone ->
+                                        pmVm.saveMethod(
+                                            existingMethodId = existingId,
+                                            label = label,
+                                            channelType = channel,
+                                            roleScope = scope,
+                                            paybillNumber = pb,
+                                            accountReference = acct,
+                                            tillNumber = till,
+                                            phoneNumber = phone,
+                                            bankName = bankName,
+                                            bankAccountNumber = bankAcct,
+                                            defaultMethod = makeDef,
+                                            smsVerified = smsVer,
+                                            smsSampleRef = smsRef
+                                        ) {
+                                            onDone()
+                                        }
+                                    },
+                                    onSetDefaultMethod = { pmVm.setDefaultMethod(it) },
+                                    onDeleteMethod = { pmVm.deleteMethod(it) }
+                                )
+                            }
                         } else if (showNotificationsOverlay) {
                             NotificationsScreen(opsViewModel = opsVm)
                         } else {
                             when (currentRoute) {
-                                "overview" -> LandlordDashboardScreen(
-                                    viewModel = landlordVm,
-                                    organizations = organizations,
-                                    onNavigatePortfolio = { currentRoute = "portfolio" },
-                                    onNavigateFinance = { currentRoute = "finance" },
-                                    onNavigateOperations = { currentRoute = "operations" },
-                                    onOpenCreateOrg = { if (canCreateProperty) showCreateOrgDialog = true else currentRoute = "portfolio" },
-                                    onOpenAddProperty = {
-                                        if (!canCreateProperty) currentRoute = "portfolio"
-                                        else if (organizations.isEmpty()) showCreateOrgDialog = true
-                                        else {
-                                            triggerAddProperty = true
-                                            currentRoute = "portfolio"
-                                        }
-                                    },
-                                    canCreateProperty = canCreateProperty
-                                )
-                                "portfolio" -> LandlordPortfolioScreen(
-                                    viewModel = landlordVm,
-                                    currentUser = profile,
-                                    organizations = organizations,
-                                    onCreateOrgRequest = { showCreateOrgDialog = true },
-                                    openAddPropertyImmediately = triggerAddProperty,
-                                    onConsumeAddPropertyTrigger = { triggerAddProperty = false },
-                                    activeOrganization = activeOrganization,
-                                    orgInvites = orgInvites,
-                                    onCreateRoleInvite = { org, email, role, propertyIds, onSuccess ->
-                                        authViewModel.createRoleInvite(
-                                            org = org,
-                                            inviteeEmail = email,
-                                            role = role,
-                                            inviterName = profile.fullName,
-                                            propertyIds = propertyIds,
-                                            onSuccess = onSuccess
-                                        )
-                                    },
-                                    onRevokeRoleInvite = { invite ->
-                                        authViewModel.revokeRoleInvite(invite, profile.fullName)
-                                    },
-                                    isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
-                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
-                                    deepLinkTarget = activePortfolioDeepLink,
-                                    onConsumeDeepLinkTarget = { activePortfolioDeepLink = null }
-                                )
-                                "finance" -> LandlordFinanceScreen(
-                                    viewModel = landlordVm,
-                                    currentUser = profile,
-                                    paymentMethodViewModel = paymentMethodVm,
-                                    onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
-                                    stagedMpesaEvaluations = stagedMpesaEvaluations,
-                                    mpesaReconcileBusy = mpesaReconcileBusy,
-                                    onOpenMpesaReconcile = { showMpesaReconcileOverlay = true },
-                                    onStageMpesaSmsText = { rawSms, onDone ->
-                                        mpesaReconcileVm.stageSmsText(rawSms, MpesaCaptureSource.MANUAL_PASTE) {
-                                            onDone()
-                                        }
-                                    },
-                                    isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
-                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
-                                    openRecordPaymentImmediately = triggerRecordPayment,
-                                    onConsumeRecordPaymentTrigger = { triggerRecordPayment = false },
-                                    openRecordExpenseImmediately = triggerRecordExpense,
-                                    onConsumeRecordExpenseTrigger = { triggerRecordExpense = false }
-                                )
-                                "operations" -> LandlordOperationsScreen(
-                                    landlordViewModel = landlordVm,
-                                    opsViewModel = opsVm,
-                                    currentUser = profile,
-                                    openCreateMaintenanceImmediately = triggerCreateMaint,
-                                    onConsumeCreateMaintenanceTrigger = { triggerCreateMaint = false },
-                                    openAnnouncementImmediately = triggerNewAnnouncement,
-                                    onConsumeAnnouncementTrigger = { triggerNewAnnouncement = false }
-                                )
+                                "overview" -> landlordVm?.let { lVm ->
+                                    LandlordDashboardScreen(
+                                        viewModel = lVm,
+                                        organizations = organizations,
+                                        onNavigatePortfolio = { currentRoute = "portfolio" },
+                                        onNavigateFinance = { currentRoute = "finance" },
+                                        onNavigateOperations = { currentRoute = "operations" },
+                                        onOpenCreateOrg = { if (canCreateProperty) showCreateOrgDialog = true else currentRoute = "portfolio" },
+                                        onOpenAddProperty = {
+                                            if (!canCreateProperty) currentRoute = "portfolio"
+                                            else if (organizations.isEmpty()) showCreateOrgDialog = true
+                                            else {
+                                                triggerAddProperty = true
+                                                currentRoute = "portfolio"
+                                            }
+                                        },
+                                        canCreateProperty = canCreateProperty
+                                    )
+                                }
+                                "portfolio" -> landlordVm?.let { lVm ->
+                                    LandlordPortfolioScreen(
+                                        viewModel = lVm,
+                                        currentUser = profile,
+                                        organizations = organizations,
+                                        onCreateOrgRequest = { showCreateOrgDialog = true },
+                                        openAddPropertyImmediately = triggerAddProperty,
+                                        onConsumeAddPropertyTrigger = { triggerAddProperty = false },
+                                        activeOrganization = activeOrganization,
+                                        orgInvites = orgInvites,
+                                        onCreateRoleInvite = { org, email, role, propertyIds, onSuccess ->
+                                            authViewModel.createRoleInvite(
+                                                org = org,
+                                                inviteeEmail = email,
+                                                role = role,
+                                                inviterName = profile.fullName,
+                                                propertyIds = propertyIds,
+                                                onSuccess = onSuccess
+                                            )
+                                        },
+                                        onRevokeRoleInvite = { invite ->
+                                            authViewModel.revokeRoleInvite(invite, profile.fullName)
+                                        },
+                                        isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
+                                        onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
+                                        deepLinkTarget = activePortfolioDeepLink,
+                                        onConsumeDeepLinkTarget = { activePortfolioDeepLink = null }
+                                    )
+                                }
+                                "finance" -> if (landlordVm != null && paymentMethodVm != null) {
+                                    LandlordFinanceScreen(
+                                        viewModel = landlordVm,
+                                        currentUser = profile,
+                                        paymentMethodViewModel = paymentMethodVm,
+                                        onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
+                                        stagedMpesaEvaluations = stagedMpesaEvaluations,
+                                        mpesaReconcileBusy = mpesaReconcileBusy,
+                                        onOpenMpesaReconcile = { showMpesaReconcileOverlay = true },
+                                        onStageMpesaSmsText = { rawSms, onDone ->
+                                            val reconciler = mpesaReconcileVm
+                                            if (reconciler != null) {
+                                                reconciler.stageSmsText(rawSms, MpesaCaptureSource.MANUAL_PASTE) {
+                                                    onDone()
+                                                }
+                                            } else {
+                                                onDone()
+                                            }
+                                        },
+                                        isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
+                                        onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
+                                        openRecordPaymentImmediately = triggerRecordPayment,
+                                        onConsumeRecordPaymentTrigger = { triggerRecordPayment = false },
+                                        openRecordExpenseImmediately = triggerRecordExpense,
+                                        onConsumeRecordExpenseTrigger = { triggerRecordExpense = false }
+                                    )
+                                }
+                                "operations" -> landlordVm?.let { lVm ->
+                                    LandlordOperationsScreen(
+                                        landlordViewModel = lVm,
+                                        opsViewModel = opsVm,
+                                        currentUser = profile,
+                                        openCreateMaintenanceImmediately = triggerCreateMaint,
+                                        onConsumeCreateMaintenanceTrigger = { triggerCreateMaint = false },
+                                        openAnnouncementImmediately = triggerNewAnnouncement,
+                                        onConsumeAnnouncementTrigger = { triggerNewAnnouncement = false }
+                                    )
+                                }
                                 "more" -> Column(modifier = Modifier.fillMaxSize()) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1311,7 +1500,7 @@ private fun RoleRoutedWorkspace(
                                             onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
                                             mpesaAutoCaptureEnabled = mpesaCapturePrefs.autoCaptureEnabled,
                                             mpesaListenerEnabled = mpesaListenerEnabled,
-                                            onToggleMpesaAutoCapture = { mpesaReconcileVm.setAutoCaptureEnabled(it) },
+                                            onToggleMpesaAutoCapture = { mpesaReconcileVm?.setAutoCaptureEnabled(it) },
                                             onOpenMpesaListenerSettings = {
                                                 MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
                                             },
@@ -1326,57 +1515,67 @@ private fun RoleRoutedWorkspace(
                                             exportLeases = knownLeases
                                         )
                                     } else {
-                                        PropertyDiscoveryScreen(viewModel = discoveryVm, currentUser = profile, isPublicMode = false)
+                                        discoveryVm?.let { dVm ->
+                                            PropertyDiscoveryScreen(viewModel = dVm, currentUser = profile, isPublicMode = false)
+                                        }
                                     }
                                 }
 
-                                "tenant_home" -> TenantDashboardScreen(
-                                    viewModel = tenantVm,
-                                    currentUser = profile,
-                                    onNavigatePayRent = { currentRoute = "tenant_pay" },
-                                    onNavigatePayInvoice = { invoiceId ->
-                                        activeTenantPayDeepLink = PushDeepLink(
-                                            targetRoute = NotificationHelper.ROUTE_TENANT_PAY,
-                                            targetTab = NotificationHelper.TAB_TENANT_INVOICES,
-                                            invoiceId = invoiceId
-                                        )
-                                        currentRoute = "tenant_pay"
-                                    },
-                                    onNavigateMaintenance = { currentRoute = "tenant_repairs" },
-                                    onNavigateDiscovery = { currentRoute = "discover" },
-                                    deepLinkTarget = activeTenantHomeDeepLink,
-                                    onConsumeDeepLinkTarget = { activeTenantHomeDeepLink = null },
-                                    onOpenQrScanner = { showTenantQrScanner = true }
-                                )
-                                "tenant_pay" -> TenantPaymentsScreen(
-                                    viewModel = tenantVm,
-                                    currentUser = profile,
-                                    paymentMethodViewModel = paymentMethodVm,
-                                    onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
-                                    detectedMpesaReceipts = tenantAutofillCandidates,
-                                    initialPrefilledReceipt = prefilledTenantReceipt,
-                                    onConsumePrefilledReceipt = { prefilledTenantReceipt = null },
-                                    deepLinkTarget = activeTenantPayDeepLink,
-                                    onConsumeDeepLinkTarget = { activeTenantPayDeepLink = null },
-                                    onReceiptSubmittedForPayment = { receipt, paymentId, leaseId ->
-                                        mpesaReconcileVm.markTenantReceiptSubmitted(receipt, paymentId, leaseId)
-                                    },
-                                    onDismissDetectedReceipt = { receipt ->
-                                        mpesaReconcileVm.dismissReceipt(receipt)
-                                    },
-                                    onOpenQrScanner = { showTenantQrScanner = true },
-                                    initialQrNotice = prefilledTenantQrNotice,
-                                    onConsumeQrNotice = { prefilledTenantQrNotice = null },
-                                    openPayDialogImmediately = triggerTenantPayRent,
-                                    onConsumePayDialogTrigger = { triggerTenantPayRent = false }
-                                )
-                                "tenant_repairs" -> TenantMaintenanceScreen(
-                                    viewModel = tenantVm,
-                                    currentUser = profile,
-                                    openCreateDialogImmediately = triggerTenantNewTicket,
-                                    onConsumeCreateDialogTrigger = { triggerTenantNewTicket = false }
-                                )
-                                "discover" -> PropertyDiscoveryScreen(viewModel = discoveryVm, currentUser = profile, isPublicMode = false)
+                                "tenant_home" -> tenantVm?.let { tVm ->
+                                    TenantDashboardScreen(
+                                        viewModel = tVm,
+                                        currentUser = profile,
+                                        onNavigatePayRent = { currentRoute = "tenant_pay" },
+                                        onNavigatePayInvoice = { invoiceId ->
+                                            activeTenantPayDeepLink = PushDeepLink(
+                                                targetRoute = NotificationHelper.ROUTE_TENANT_PAY,
+                                                targetTab = NotificationHelper.TAB_TENANT_INVOICES,
+                                                invoiceId = invoiceId
+                                            )
+                                            currentRoute = "tenant_pay"
+                                        },
+                                        onNavigateMaintenance = { currentRoute = "tenant_repairs" },
+                                        onNavigateDiscovery = { currentRoute = "discover" },
+                                        deepLinkTarget = activeTenantHomeDeepLink,
+                                        onConsumeDeepLinkTarget = { activeTenantHomeDeepLink = null },
+                                        onOpenQrScanner = { showTenantQrScanner = true }
+                                    )
+                                }
+                                "tenant_pay" -> if (tenantVm != null && paymentMethodVm != null) {
+                                    TenantPaymentsScreen(
+                                        viewModel = tenantVm,
+                                        currentUser = profile,
+                                        paymentMethodViewModel = paymentMethodVm,
+                                        onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
+                                        detectedMpesaReceipts = tenantAutofillCandidates,
+                                        initialPrefilledReceipt = prefilledTenantReceipt,
+                                        onConsumePrefilledReceipt = { prefilledTenantReceipt = null },
+                                        deepLinkTarget = activeTenantPayDeepLink,
+                                        onConsumeDeepLinkTarget = { activeTenantPayDeepLink = null },
+                                        onReceiptSubmittedForPayment = { receipt, paymentId, leaseId ->
+                                            mpesaReconcileVm?.markTenantReceiptSubmitted(receipt, paymentId, leaseId)
+                                        },
+                                        onDismissDetectedReceipt = { receipt ->
+                                            mpesaReconcileVm?.dismissReceipt(receipt)
+                                        },
+                                        onOpenQrScanner = { showTenantQrScanner = true },
+                                        initialQrNotice = prefilledTenantQrNotice,
+                                        onConsumeQrNotice = { prefilledTenantQrNotice = null },
+                                        openPayDialogImmediately = triggerTenantPayRent,
+                                        onConsumePayDialogTrigger = { triggerTenantPayRent = false }
+                                    )
+                                }
+                                "tenant_repairs" -> tenantVm?.let { tVm ->
+                                    TenantMaintenanceScreen(
+                                        viewModel = tVm,
+                                        currentUser = profile,
+                                        openCreateDialogImmediately = triggerTenantNewTicket,
+                                        onConsumeCreateDialogTrigger = { triggerTenantNewTicket = false }
+                                    )
+                                }
+                                "discover" -> discoveryVm?.let { dVm ->
+                                    PropertyDiscoveryScreen(viewModel = dVm, currentUser = profile, isPublicMode = false)
+                                }
                                 "inbox_profile" -> Column(modifier = Modifier.fillMaxSize()) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1405,7 +1604,7 @@ private fun RoleRoutedWorkspace(
                                             onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
                                             mpesaAutoCaptureEnabled = mpesaCapturePrefs.autoCaptureEnabled,
                                             mpesaListenerEnabled = mpesaListenerEnabled,
-                                            onToggleMpesaAutoCapture = { mpesaReconcileVm.setAutoCaptureEnabled(it) },
+                                            onToggleMpesaAutoCapture = { mpesaReconcileVm?.setAutoCaptureEnabled(it) },
                                             onOpenMpesaListenerSettings = {
                                                 MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
                                             },
@@ -1455,7 +1654,7 @@ private fun RoleRoutedWorkspace(
                                     onOpenPaymentMethods = { showPaymentMethodsOverlay = true },
                                     mpesaAutoCaptureEnabled = mpesaCapturePrefs.autoCaptureEnabled,
                                     mpesaListenerEnabled = mpesaListenerEnabled,
-                                    onToggleMpesaAutoCapture = { mpesaReconcileVm.setAutoCaptureEnabled(it) },
+                                    onToggleMpesaAutoCapture = { mpesaReconcileVm?.setAutoCaptureEnabled(it) },
                                     onOpenMpesaListenerSettings = {
                                         MpesaCapturePreferencesRepository.openNotificationListenerSettings(context)
                                     },
@@ -1469,29 +1668,35 @@ private fun RoleRoutedWorkspace(
                                     exportLeases = knownLeases
                                 )
 
-                                "admin_hub" -> AdminPortalScreen(
-                                    adminViewModel = adminVm,
-                                    initialSection = 0,
-                                    actorName = profile.fullName,
-                                    isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
-                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
-                                    requestedTab = requestedAdminTab,
-                                    onConsumeRequestedTab = { requestedAdminTab = null }
-                                )
-                                "admin_issues" -> AdminPortalScreen(
-                                    adminViewModel = adminVm,
-                                    initialSection = 2,
-                                    actorName = profile.fullName,
-                                    isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
-                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) }
-                                )
-                                "admin_audit" -> AdminPortalScreen(
-                                    adminViewModel = adminVm,
-                                    initialSection = 3,
-                                    actorName = profile.fullName,
-                                    isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
-                                    onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) }
-                                )
+                                "admin_hub" -> adminVm?.let { aVm ->
+                                    AdminPortalScreen(
+                                        adminViewModel = aVm,
+                                        initialSection = 0,
+                                        actorName = profile.fullName,
+                                        isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
+                                        onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
+                                        requestedTab = requestedAdminTab,
+                                        onConsumeRequestedTab = { requestedAdminTab = null }
+                                    )
+                                }
+                                "admin_issues" -> adminVm?.let { aVm ->
+                                    AdminPortalScreen(
+                                        adminViewModel = aVm,
+                                        initialSection = 2,
+                                        actorName = profile.fullName,
+                                        isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
+                                        onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) }
+                                    )
+                                }
+                                "admin_audit" -> adminVm?.let { aVm ->
+                                    AdminPortalScreen(
+                                        adminViewModel = aVm,
+                                        initialSection = 3,
+                                        actorName = profile.fullName,
+                                        isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
+                                        onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) }
+                                    )
+                                }
                             }
                         }
                     }

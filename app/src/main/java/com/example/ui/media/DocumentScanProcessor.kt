@@ -279,13 +279,27 @@ object DocumentScanProcessor {
         return runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
     }
 
-    fun decodeDataUriToBitmap(ref: String): Bitmap? {
+    fun decodeDataUriToBitmap(ref: String, maxDimPx: Int = 1600): Bitmap? {
         val bytes = decodeDataUriBytes(ref) ?: return null
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        val srcWidth = boundsOpts.outWidth
+        val srcHeight = boundsOpts.outHeight
+        if (srcWidth <= 0 || srcHeight <= 0) return null
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(srcWidth, srcHeight, maxDimPx)
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val bounded = scaleDownIfNeeded(decoded, maxDimPx)
+        if (bounded !== decoded) {
+            decoded.recycle()
+        }
+        return bounded
     }
 
-    fun decodeDataUriToImageBitmap(ref: String): ImageBitmap? =
-        decodeDataUriToBitmap(ref)?.asImageBitmap()
+    fun decodeDataUriToImageBitmap(ref: String, maxDimPx: Int = 1600): ImageBitmap? =
+        decodeDataUriToBitmap(ref, maxDimPx)?.asImageBitmap()
 
     fun estimatePayloadKb(pageRefs: List<String>): Int {
         val totalBytes = pageRefs.sumOf { decodeDataUriBytes(it)?.size ?: 0 }

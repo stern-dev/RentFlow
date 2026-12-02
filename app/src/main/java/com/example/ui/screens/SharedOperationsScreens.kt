@@ -258,7 +258,7 @@ fun LandlordOperationsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                items(MaintenanceTicketFilter.entries) { filter ->
+                                items(MaintenanceTicketFilter.entries, key = { it.name }) { filter ->
                                     val count = st.data.count { filter.matches(it) }
                                     FilterChip(
                                         selected = selectedMaintFilter == filter,

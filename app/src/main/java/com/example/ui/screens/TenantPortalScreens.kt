@@ -1586,7 +1586,7 @@ fun TenantPaymentsScreen(
                         } else {
                             item {
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(TenantInvoiceFilter.entries) { filter ->
+                                    items(TenantInvoiceFilter.entries, key = { it.name }) { filter ->
                                         val count = when (filter) {
                                             TenantInvoiceFilter.ALL -> invoices.size
                                             TenantInvoiceFilter.DUE -> invoices.count { it.outstandingCents > 0L }
@@ -1862,7 +1862,7 @@ fun TenantPaymentsScreen(
                         } else {
                             item {
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(TenantPaymentFilter.entries) { filter ->
+                                    items(TenantPaymentFilter.entries, key = { it.name }) { filter ->
                                         val count = when (filter) {
                                             TenantPaymentFilter.ALL -> payments.size
                                             TenantPaymentFilter.PENDING -> payments.count { it.statusEnum() == PaymentStatus.PENDING_VERIFICATION }
@@ -2782,7 +2782,7 @@ fun TenantMaintenanceScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(MaintenanceTicketFilter.entries) { filter ->
+                            items(MaintenanceTicketFilter.entries, key = { it.name }) { filter ->
                                 val count = st.data.count { filter.matches(it) }
                                 FilterChip(
                                     selected = selectedFilter == filter,

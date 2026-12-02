@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.guardFirestoreReads
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.LeaseAutomationEngine
 import com.example.domain.finance.RenewalActionType
@@ -330,59 +331,64 @@ class PropertyRepository(
         actorName: String = "Owner"
     ): Result<String> {
         val docRef = db.collection("properties").document()
-        return try {
-            val uid = requireUserId()
-            val orgSnap = db.collection("organizations").document(orgId.trim()).get().await()
-            val org = orgSnap.toObject(Organization::class.java)
-            val orgVerified = org?.verified == true
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_create_property",
+            attributes = mapOf("category" to category.name)
+        ) {
+            try {
+                val uid = requireUserId()
+                val orgSnap = db.collection("organizations").document(orgId.trim()).get().await()
+                val org = orgSnap.toObject(Organization::class.java)
+                val orgVerified = org?.verified == true
 
-            val candidate = Property(
-                orgId = orgId,
-                ownerUid = uid,
-                managerUids = emptyList(),
-                authorizedUids = listOf(uid),
-                name = name,
-                category = category.name,
-                city = city,
-                county = county,
-                neighborhood = neighborhood,
-                addressLine = addressLine,
-                description = description,
-                waterMeterNumber = waterMeterNumber,
-                electricityMeterNumber = electricityMeterNumber,
-                notes = notes,
-                imageRefs = imageRefs,
-                archived = false,
-                hasPublishedUnits = false,
-                totalUnitsCount = 0L,
-                occupiedUnitsCount = 0L,
-                landlordVerified = orgVerified,
-                mpesaPaybill = mpesaPaybill?.trim()?.take(20)?.takeIf { it.isNotBlank() } ?: org?.mpesaPaybill,
-                mpesaTill = mpesaTill?.trim()?.take(20)?.takeIf { it.isNotBlank() } ?: org?.mpesaTill,
-                mpesaAccountPrefix = mpesaAccountPrefix?.trim()?.take(24)?.takeIf { it.isNotBlank() },
-                latitude = latitude,
-                longitude = longitude,
-                formattedAddress = formattedAddress,
-                placeId = placeId,
-                locationVerified = locationVerified && latitude != null && longitude != null
-            )
-            val validated = PropertyUnitSchemas.propertyCreateSchema.parseOrThrow(candidate)
-            docRef.set(validated.toCreateMap()).await()
-            writeAuditLogSafe(
-                orgId = validated.orgId,
-                actorUid = uid,
-                actorName = actorName,
-                action = "CREATE_PROPERTY",
-                entityType = "Property",
-                entityId = docRef.id,
-                details = "Registered property '${validated.name}' in ${validated.city}"
-            )
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+                val candidate = Property(
+                    orgId = orgId,
+                    ownerUid = uid,
+                    managerUids = emptyList(),
+                    authorizedUids = listOf(uid),
+                    name = name,
+                    category = category.name,
+                    city = city,
+                    county = county,
+                    neighborhood = neighborhood,
+                    addressLine = addressLine,
+                    description = description,
+                    waterMeterNumber = waterMeterNumber,
+                    electricityMeterNumber = electricityMeterNumber,
+                    notes = notes,
+                    imageRefs = imageRefs,
+                    archived = false,
+                    hasPublishedUnits = false,
+                    totalUnitsCount = 0L,
+                    occupiedUnitsCount = 0L,
+                    landlordVerified = orgVerified,
+                    mpesaPaybill = mpesaPaybill?.trim()?.take(20)?.takeIf { it.isNotBlank() } ?: org?.mpesaPaybill,
+                    mpesaTill = mpesaTill?.trim()?.take(20)?.takeIf { it.isNotBlank() } ?: org?.mpesaTill,
+                    mpesaAccountPrefix = mpesaAccountPrefix?.trim()?.take(24)?.takeIf { it.isNotBlank() },
+                    latitude = latitude,
+                    longitude = longitude,
+                    formattedAddress = formattedAddress,
+                    placeId = placeId,
+                    locationVerified = locationVerified && latitude != null && longitude != null
+                )
+                val validated = PropertyUnitSchemas.propertyCreateSchema.parseOrThrow(candidate)
+                docRef.set(validated.toCreateMap()).await()
+                writeAuditLogSafe(
+                    orgId = validated.orgId,
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = "CREATE_PROPERTY",
+                    entityType = "Property",
+                    entityId = docRef.id,
+                    details = "Registered property '${validated.name}' in ${validated.city}"
+                )
+                Result.success(docRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -922,47 +928,49 @@ class PropertyRepository(
         notes: String?
     ): Result<String> {
         val docRef = db.collection("applications").document()
-        return try {
-            val uid = requireUserId()
-            require(applicantName.isNotBlank()) { "Applicant name is required" }
-            require(applicantPhone.length >= 7) { "Valid phone number is required" }
-            val app = RentalApplication(
-                unitId = unit.id,
-                unitNumber = unit.unitNumber,
-                propertyId = unit.propertyId,
-                propertyName = unit.propertyName,
-                orgId = unit.orgId,
-                ownerUid = unit.ownerUid,
-                managerUids = unit.managerUids,
-                authorizedUids = unit.authorizedUids,
-                applicantUid = uid,
-                applicantName = applicantName.trim().take(100),
-                applicantPhone = applicantPhone.trim().take(30),
-                applicantEmail = applicantEmail?.trim()?.take(150),
-                occupation = occupation?.trim()?.take(100),
-                desiredMoveInDate = desiredMoveInDate.trim().take(40),
-                notes = notes?.trim()?.take(800),
-                status = ApplicationStatus.SUBMITTED.name
-            )
-            docRef.set(app.toCreateMap()).await()
+        return PerformanceMonitor.traceResultOperation("net_fs_submit_application") {
+            try {
+                val uid = requireUserId()
+                require(applicantName.isNotBlank()) { "Applicant name is required" }
+                require(applicantPhone.length >= 7) { "Valid phone number is required" }
+                val app = RentalApplication(
+                    unitId = unit.id,
+                    unitNumber = unit.unitNumber,
+                    propertyId = unit.propertyId,
+                    propertyName = unit.propertyName,
+                    orgId = unit.orgId,
+                    ownerUid = unit.ownerUid,
+                    managerUids = unit.managerUids,
+                    authorizedUids = unit.authorizedUids,
+                    applicantUid = uid,
+                    applicantName = applicantName.trim().take(100),
+                    applicantPhone = applicantPhone.trim().take(30),
+                    applicantEmail = applicantEmail?.trim()?.take(150),
+                    occupation = occupation?.trim()?.take(100),
+                    desiredMoveInDate = desiredMoveInDate.trim().take(40),
+                    notes = notes?.trim()?.take(800),
+                    status = ApplicationStatus.SUBMITTED.name
+                )
+                docRef.set(app.toCreateMap()).await()
 
-            val notif = AppNotification(
-                recipientUid = unit.ownerUid,
-                senderUid = uid,
-                orgId = unit.orgId,
-                type = NotificationType.APPLICATION.name,
-                title = "New Rental Application",
-                body = "${applicantName.trim()} applied for ${unit.propertyName} • Unit ${unit.unitNumber}",
-                relatedEntityId = docRef.id,
-                read = false
-            )
-            db.collection("notifications").document().set(notif.toCreateMap()).await()
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+                val notif = AppNotification(
+                    recipientUid = unit.ownerUid,
+                    senderUid = uid,
+                    orgId = unit.orgId,
+                    type = NotificationType.APPLICATION.name,
+                    title = "New Rental Application",
+                    body = "${applicantName.trim()} applied for ${unit.propertyName} • Unit ${unit.unitNumber}",
+                    relatedEntityId = docRef.id,
+                    read = false
+                )
+                db.collection("notifications").document().set(notif.toCreateMap()).await()
+                Result.success(docRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -1068,106 +1076,111 @@ class PropertyRepository(
         billingLeadDays: Long = 5L
     ): Result<String> {
         val leaseRef = db.collection("leases").document()
-        return try {
-            val uid = requireUserId()
-            require(tenantUid.isNotBlank()) { "Tenant UID is required" }
-            require(rentCents > 0L) { "Rent must be positive" }
-            require(endDateEpochMs >= startDateEpochMs) { "Lease end date must be after start date" }
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_create_lease",
+            attributes = mapOf("renewal_mode" to renewalMode.name)
+        ) {
+            try {
+                val uid = requireUserId()
+                require(tenantUid.isNotBlank()) { "Tenant UID is required" }
+                require(rentCents > 0L) { "Rent must be positive" }
+                require(endDateEpochMs >= startDateEpochMs) { "Lease end date must be after start date" }
 
-            // Guard against overlapping active leases on same unit
-            val existingActive = db.collection("leases")
-                .whereEqualTo("unitId", unit.id)
-                .whereEqualTo("status", LeaseStatus.ACTIVE.name)
-                .get()
-                .await()
-            if (!existingActive.isEmpty) {
-                return Result.failure(IllegalStateException("Unit ${unit.unitNumber} already has an active lease."))
-            }
+                // Guard against overlapping active leases on same unit
+                val existingActive = db.collection("leases")
+                    .whereEqualTo("unitId", unit.id)
+                    .whereEqualTo("status", LeaseStatus.ACTIVE.name)
+                    .get()
+                    .await()
+                if (!existingActive.isEmpty) {
+                    return@traceResultOperation Result.failure(IllegalStateException("Unit ${unit.unitNumber} already has an active lease."))
+                }
 
-            val lease = Lease(
-                orgId = unit.orgId,
-                propertyId = unit.propertyId,
-                propertyName = unit.propertyName,
-                unitId = unit.id,
-                unitNumber = unit.unitNumber,
-                ownerUid = unit.ownerUid,
-                managerUids = unit.managerUids,
-                authorizedUids = unit.authorizedUids,
-                tenantUid = tenantUid.trim(),
-                tenantName = tenantName.trim(),
-                tenantPhone = tenantPhone.trim(),
-                rentCents = rentCents,
-                depositCents = depositCents.coerceAtLeast(0L),
-                startDateEpochMs = startDateEpochMs,
-                endDateEpochMs = endDateEpochMs,
-                dueDayOfMonth = dueDayOfMonth.coerceIn(1L, 28L),
-                status = LeaseStatus.ACTIVE.name,
-                creditBalanceCents = 0L,
-                termsSummary = termsSummary.trim().take(1500),
-                renewalMode = renewalMode.name,
-                renewalLeadDays = renewalLeadDays.coerceIn(1L, 180L),
-                renewalDurationMonths = renewalDurationMonths.coerceIn(1L, 60L),
-                escalationType = escalationType.name,
-                escalationPercent = escalationPercent.coerceIn(0.0, 100.0),
-                escalationFixedCents = escalationFixedCents.coerceAtLeast(0L),
-                gracePeriodDays = gracePeriodDays.coerceIn(0L, 30L),
-                lateFeePercent = lateFeePercent.coerceIn(0.0, 50.0),
-                lateFeeEnabled = lateFeeEnabled,
-                renewalOfferStatus = RenewalOfferStatus.NONE.name,
-                noticePeriodDays = noticePeriodDays.coerceIn(1L, 90L),
-                autoBillingEnabled = autoBillingEnabled,
-                billingLeadDays = billingLeadDays.coerceIn(0L, 15L),
-                moveOutNoticeStatus = MoveOutNoticeStatus.NONE.name
-            )
-            leaseRef.set(lease.toCreateMap()).await()
-
-            val persistedLease = lease.copy(id = leaseRef.id)
-            val initialSchedule = LeaseAutomationEngine.buildScheduleForLease(
-                lease = persistedLease,
-                nowMs = System.currentTimeMillis()
-            )
-            db.collection("recurring_invoices").document(leaseRef.id).set(initialSchedule.toCreateMap()).await()
-
-            db.collection("units").document(unit.id).update(
-                mapOf(
-                    "status" to UnitStatus.OCCUPIED.name,
-                    "published" to false,
-                    "currentTenantUid" to tenantUid.trim(),
-                    "currentLeaseId" to leaseRef.id,
-                    "updatedAt" to FieldValue.serverTimestamp()
+                val lease = Lease(
+                    orgId = unit.orgId,
+                    propertyId = unit.propertyId,
+                    propertyName = unit.propertyName,
+                    unitId = unit.id,
+                    unitNumber = unit.unitNumber,
+                    ownerUid = unit.ownerUid,
+                    managerUids = unit.managerUids,
+                    authorizedUids = unit.authorizedUids,
+                    tenantUid = tenantUid.trim(),
+                    tenantName = tenantName.trim(),
+                    tenantPhone = tenantPhone.trim(),
+                    rentCents = rentCents,
+                    depositCents = depositCents.coerceAtLeast(0L),
+                    startDateEpochMs = startDateEpochMs,
+                    endDateEpochMs = endDateEpochMs,
+                    dueDayOfMonth = dueDayOfMonth.coerceIn(1L, 28L),
+                    status = LeaseStatus.ACTIVE.name,
+                    creditBalanceCents = 0L,
+                    termsSummary = termsSummary.trim().take(1500),
+                    renewalMode = renewalMode.name,
+                    renewalLeadDays = renewalLeadDays.coerceIn(1L, 180L),
+                    renewalDurationMonths = renewalDurationMonths.coerceIn(1L, 60L),
+                    escalationType = escalationType.name,
+                    escalationPercent = escalationPercent.coerceIn(0.0, 100.0),
+                    escalationFixedCents = escalationFixedCents.coerceAtLeast(0L),
+                    gracePeriodDays = gracePeriodDays.coerceIn(0L, 30L),
+                    lateFeePercent = lateFeePercent.coerceIn(0.0, 50.0),
+                    lateFeeEnabled = lateFeeEnabled,
+                    renewalOfferStatus = RenewalOfferStatus.NONE.name,
+                    noticePeriodDays = noticePeriodDays.coerceIn(1L, 90L),
+                    autoBillingEnabled = autoBillingEnabled,
+                    billingLeadDays = billingLeadDays.coerceIn(0L, 15L),
+                    moveOutNoticeStatus = MoveOutNoticeStatus.NONE.name
                 )
-            ).await()
-            recomputePropertyUnitStats(unit.propertyId)
+                leaseRef.set(lease.toCreateMap()).await()
 
-            val notif = AppNotification(
-                recipientUid = tenantUid.trim(),
-                senderUid = uid,
-                orgId = unit.orgId,
-                type = NotificationType.LEASE.name,
-                title = "Tenancy Agreement Active",
-                body = "Welcome to ${unit.propertyName}, Unit ${unit.unitNumber}. Your lease is now active.",
-                relatedEntityId = leaseRef.id,
-                read = false
-            )
-            db.collection("notifications").document().set(notif.toCreateMap()).await()
+                val persistedLease = lease.copy(id = leaseRef.id)
+                val initialSchedule = LeaseAutomationEngine.buildScheduleForLease(
+                    lease = persistedLease,
+                    nowMs = System.currentTimeMillis()
+                )
+                db.collection("recurring_invoices").document(leaseRef.id).set(initialSchedule.toCreateMap()).await()
 
-            val audit = AuditLog(
-                orgId = unit.orgId,
-                actorUid = uid,
-                actorName = actorName,
-                action = "CREATE_LEASE",
-                entityType = "Lease",
-                entityId = leaseRef.id,
-                details = "Onboarded ${tenantName.trim()} to ${unit.propertyName} Unit ${unit.unitNumber}"
-            )
-            db.collection("audit_logs").document().set(audit.toCreateMap()).await()
+                db.collection("units").document(unit.id).update(
+                    mapOf(
+                        "status" to UnitStatus.OCCUPIED.name,
+                        "published" to false,
+                        "currentTenantUid" to tenantUid.trim(),
+                        "currentLeaseId" to leaseRef.id,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                recomputePropertyUnitStats(unit.propertyId)
 
-            Result.success(leaseRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, leaseRef.path)
-            Result.failure(e)
+                val notif = AppNotification(
+                    recipientUid = tenantUid.trim(),
+                    senderUid = uid,
+                    orgId = unit.orgId,
+                    type = NotificationType.LEASE.name,
+                    title = "Tenancy Agreement Active",
+                    body = "Welcome to ${unit.propertyName}, Unit ${unit.unitNumber}. Your lease is now active.",
+                    relatedEntityId = leaseRef.id,
+                    read = false
+                )
+                db.collection("notifications").document().set(notif.toCreateMap()).await()
+
+                val audit = AuditLog(
+                    orgId = unit.orgId,
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = "CREATE_LEASE",
+                    entityType = "Lease",
+                    entityId = leaseRef.id,
+                    details = "Onboarded ${tenantName.trim()} to ${unit.propertyName} Unit ${unit.unitNumber}"
+                )
+                db.collection("audit_logs").document().set(audit.toCreateMap()).await()
+
+                Result.success(leaseRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, leaseRef.path)
+                Result.failure(e)
+            }
         }
     }
 

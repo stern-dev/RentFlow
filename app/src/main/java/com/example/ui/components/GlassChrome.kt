@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -217,6 +218,8 @@ fun RentFlowFrostedScrollableTabRow(
     }
 }
 
+internal fun supportsHardwareGlassBlur(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
 fun Modifier.airyFrostedGlass(
     hazeState: HazeState?,
     shape: Shape,
@@ -235,7 +238,7 @@ fun Modifier.airyFrostedGlass(
     )
 
     val clipped = this.clip(shape)
-    val blurred = if (hazeState != null) {
+    val blurred = if (hazeState != null && supportsHardwareGlassBlur()) {
         clipped.hazeEffect(
             state = hazeState,
             style = HazeStyle(
@@ -800,7 +803,7 @@ fun DashboardFrostedFabMenu(
             )
             val cobaltContentColor = if (isDark) DarkTextPrimary else Color.White
 
-            val fabGlassModifier = if (hazeState != null) {
+            val fabGlassModifier = if (hazeState != null && supportsHardwareGlassBlur()) {
                 Modifier
                     .clip(fabShape)
                     .hazeEffect(

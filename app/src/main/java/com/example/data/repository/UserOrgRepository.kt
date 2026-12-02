@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.domain.model.AppNotification
 import com.example.domain.model.AuditLog
 import com.example.domain.model.InviteStatus
@@ -185,133 +186,140 @@ class UserOrgRepository(
         val uid = currentUser.uid
         val verifiedEmail = (currentUser.email?.trim()?.takeIf { it.isNotBlank() } ?: email.trim()).take(150)
         val userPath = "users/$uid"
-        return try {
-            require(fullName.trim().length in 1..100) { "Full name must be 1 to 100 characters" }
-            val invitedRoles = invitesToAccept
-                .map { it.roleEnum() }
-                .filter { it != UserRole.ADMIN }
-            val combinedRoles = (roles + invitedRoles)
-                .filter { it != UserRole.ADMIN }
-                .distinct()
-            require(combinedRoles.isNotEmpty()) { "Select at least one role" }
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_onboard_user",
+            attributes = mapOf("role" to activeRole.name)
+        ) {
+            try {
+                require(fullName.trim().length in 1..100) { "Full name must be 1 to 100 characters" }
+                val invitedRoles = invitesToAccept
+                    .map { it.roleEnum() }
+                    .filter { it != UserRole.ADMIN }
+                val combinedRoles = (roles + invitedRoles)
+                    .filter { it != UserRole.ADMIN }
+                    .distinct()
+                require(combinedRoles.isNotEmpty()) { "Select at least one role" }
 
-            val safeActive = if (activeRole == UserRole.ADMIN && !isBootstrappedAdminEmail()) {
-                combinedRoles.first()
-            } else if (activeRole !in combinedRoles && activeRole != UserRole.ADMIN) {
-                combinedRoles.first()
-            } else {
-                activeRole
-            }
+                val safeActive = if (activeRole == UserRole.ADMIN && !isBootstrappedAdminEmail()) {
+                    combinedRoles.first()
+                } else if (activeRole !in combinedRoles && activeRole != UserRole.ADMIN) {
+                    combinedRoles.first()
+                } else {
+                    activeRole
+                }
 
-            val willCreateOrg = !organizationName.isNullOrBlank() && UserRole.LANDLORD in combinedRoles
-            val orgRef = if (willCreateOrg) db.collection("organizations").document() else null
-            val orgId: String? = orgRef?.id
+                val willCreateOrg = !organizationName.isNullOrBlank() && UserRole.LANDLORD in combinedRoles
+                val orgRef = if (willCreateOrg) db.collection("organizations").document() else null
+                val orgId: String? = orgRef?.id
 
-            val finalRoles = if (isBootstrappedAdminEmail() && UserRole.ADMIN !in combinedRoles) {
-                (combinedRoles + UserRole.ADMIN).map { it.name }
-            } else {
-                combinedRoles.map { it.name }
-            }
+                val finalRoles = if (isBootstrappedAdminEmail() && UserRole.ADMIN !in combinedRoles) {
+                    (combinedRoles + UserRole.ADMIN).map { it.name }
+                } else {
+                    combinedRoles.map { it.name }
+                }
 
-            val profile = UserProfile(
-                userId = uid,
-                fullName = fullName.trim().take(100),
-                email = verifiedEmail,
-                phoneNumber = phoneNumber?.trim()?.take(30),
-                roles = finalRoles,
-                activeRole = safeActive.name,
-                activeOrgId = orgId ?: invitesToAccept.firstOrNull()?.orgId,
-                notifyRentDue = true,
-                notifyMaintenance = true,
-                notifyAnnouncements = true,
-                suspended = false
-            )
-            // Create the verified user profile first so subsequent role-gated writes (e.g., organization creation / invite acceptance) pass Firestore RBAC lookups.
-            db.collection("users").document(uid).set(profile.toCreateMap()).await()
-
-            if (orgRef != null && !organizationName.isNullOrBlank()) {
-                val org = Organization(
-                    name = organizationName.trim().take(120),
-                    ownerUid = uid,
-                    country = "Kenya",
-                    currency = "KES",
-                    defaultDueDay = 5L,
-                    memberUids = listOf(uid),
+                val profile = UserProfile(
+                    userId = uid,
+                    fullName = fullName.trim().take(100),
+                    email = verifiedEmail,
+                    phoneNumber = phoneNumber?.trim()?.take(30),
+                    roles = finalRoles,
+                    activeRole = safeActive.name,
+                    activeOrgId = orgId ?: invitesToAccept.firstOrNull()?.orgId,
+                    notifyRentDue = true,
+                    notifyMaintenance = true,
+                    notifyAnnouncements = true,
                     suspended = false
                 )
-                orgRef.set(org.toCreateMap()).await()
-            }
+                // Create the verified user profile first so subsequent role-gated writes (e.g., organization creation / invite acceptance) pass Firestore RBAC lookups.
+                db.collection("users").document(uid).set(profile.toCreateMap()).await()
 
-            writeAuditLogSafe(
-                orgId = orgId ?: "user_$uid",
-                actorUid = uid,
-                actorName = fullName,
-                action = "ONBOARD_USER",
-                entityType = "UserProfile",
-                entityId = uid,
-                details = "Completed onboarding with locked roles: ${finalRoles.joinToString(", ")}"
-            )
-
-            var rollingProfile = profile
-            for (invite in invitesToAccept) {
-                val inviteRes = acceptRoleInvite(invite, rollingProfile)
-                if (inviteRes.isSuccess) {
-                    val nextRoles = (rollingProfile.roles + invite.role).distinct().take(5)
-                    rollingProfile = rollingProfile.copy(
-                        roles = nextRoles,
-                        activeRole = invite.role,
-                        activeOrgId = invite.orgId,
-                        lastAcceptedInviteId = invite.id
+                if (orgRef != null && !organizationName.isNullOrBlank()) {
+                    val org = Organization(
+                        name = organizationName.trim().take(120),
+                        ownerUid = uid,
+                        country = "Kenya",
+                        currency = "KES",
+                        defaultDueDay = 5L,
+                        memberUids = listOf(uid),
+                        suspended = false
                     )
-                } else {
-                    return Result.failure(
-                        inviteRes.exceptionOrNull()
-                            ?: IllegalStateException("Profile created, but failed to accept invitation for ${invite.orgName}")
-                    )
+                    orgRef.set(org.toCreateMap()).await()
                 }
+
+                writeAuditLogSafe(
+                    orgId = orgId ?: "user_$uid",
+                    actorUid = uid,
+                    actorName = fullName,
+                    action = "ONBOARD_USER",
+                    entityType = "UserProfile",
+                    entityId = uid,
+                    details = "Completed onboarding with locked roles: ${finalRoles.joinToString(", ")}"
+                )
+
+                var rollingProfile = profile
+                for (invite in invitesToAccept) {
+                    val inviteRes = acceptRoleInvite(invite, rollingProfile)
+                    if (inviteRes.isSuccess) {
+                        val nextRoles = (rollingProfile.roles + invite.role).distinct().take(5)
+                        rollingProfile = rollingProfile.copy(
+                            roles = nextRoles,
+                            activeRole = invite.role,
+                            activeOrgId = invite.orgId,
+                            lastAcceptedInviteId = invite.id
+                        )
+                    } else {
+                        return@traceResultOperation Result.failure(
+                            inviteRes.exceptionOrNull()
+                                ?: IllegalStateException("Profile created, but failed to accept invitation for ${invite.orgName}")
+                        )
+                    }
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, userPath)
+                Result.failure(e)
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, userPath)
-            Result.failure(e)
         }
     }
 
     suspend fun createOrganization(name: String, defaultDueDay: Long = 5L): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val orgRef = db.collection("organizations").document()
-        return try {
-            require(name.trim().length in 2..120) { "Organization name must be 2-120 characters" }
-            val org = Organization(
-                name = name.trim(),
-                ownerUid = uid,
-                country = "Kenya",
-                currency = "KES",
-                defaultDueDay = defaultDueDay.coerceIn(1L, 28L),
-                memberUids = listOf(uid),
-                suspended = false
-            )
-            orgRef.set(org.toCreateMap()).await()
-            db.collection("users").document(uid).update(
-                mapOf("activeOrgId" to orgRef.id, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
-            writeAuditLogSafe(
-                orgId = orgRef.id,
-                actorUid = uid,
-                actorName = auth.currentUser?.displayName ?: "Owner",
-                action = "CREATE_ORGANIZATION",
-                entityType = "Organization",
-                entityId = orgRef.id,
-                details = "Created organization '${name.trim()}'"
-            )
-            Result.success(orgRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, orgRef.path)
-            Result.failure(e)
+        return PerformanceMonitor.traceResultOperation("net_fs_create_org") {
+            try {
+                require(name.trim().length in 2..120) { "Organization name must be 2-120 characters" }
+                val org = Organization(
+                    name = name.trim(),
+                    ownerUid = uid,
+                    country = "Kenya",
+                    currency = "KES",
+                    defaultDueDay = defaultDueDay.coerceIn(1L, 28L),
+                    memberUids = listOf(uid),
+                    suspended = false
+                )
+                orgRef.set(org.toCreateMap()).await()
+                db.collection("users").document(uid).update(
+                    mapOf("activeOrgId" to orgRef.id, "updatedAt" to FieldValue.serverTimestamp())
+                ).await()
+                writeAuditLogSafe(
+                    orgId = orgRef.id,
+                    actorUid = uid,
+                    actorName = auth.currentUser?.displayName ?: "Owner",
+                    action = "CREATE_ORGANIZATION",
+                    entityType = "Organization",
+                    entityId = orgRef.id,
+                    details = "Created organization '${name.trim()}'"
+                )
+                Result.success(orgRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, orgRef.path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -400,43 +408,48 @@ class UserOrgRepository(
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val inviteRef = db.collection("role_invites").document()
-        return try {
-            if (org.ownerUid != uid && !isBootstrappedAdminEmail()) {
-                return Result.failure(SecurityException("Only the organization owner can invite team members."))
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_create_invite",
+            attributes = mapOf("role" to role.name)
+        ) {
+            try {
+                if (org.ownerUid != uid && !isBootstrappedAdminEmail()) {
+                    return@traceResultOperation Result.failure(SecurityException("Only the organization owner can invite team members."))
+                }
+                if (role == UserRole.ADMIN) {
+                    return@traceResultOperation Result.failure(SecurityException("Administrator role cannot be granted via invitation."))
+                }
+                val cleanEmail = inviteeEmail.trim().lowercase()
+                require(cleanEmail.length in 3..150 && "@" in cleanEmail && "." in cleanEmail.substringAfter("@")) {
+                    "Enter a valid invitee email address"
+                }
+                val invite = RoleInvite(
+                    orgId = org.id,
+                    orgName = org.name.take(120),
+                    propertyIds = propertyIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20),
+                    inviterUid = uid,
+                    inviterName = inviterName.trim().ifBlank { "Organization Owner" }.take(100),
+                    inviteeEmail = cleanEmail,
+                    role = role.name,
+                    status = InviteStatus.PENDING.name
+                )
+                inviteRef.set(invite.toCreateMap()).await()
+                writeAuditLogSafe(
+                    orgId = org.id,
+                    actorUid = uid,
+                    actorName = inviterName,
+                    action = "CREATE_INVITE",
+                    entityType = "RoleInvite",
+                    entityId = inviteRef.id,
+                    details = "Invited $cleanEmail as ${role.name} in ${org.name}"
+                )
+                Result.success(inviteRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, inviteRef.path)
+                Result.failure(e)
             }
-            if (role == UserRole.ADMIN) {
-                return Result.failure(SecurityException("Administrator role cannot be granted via invitation."))
-            }
-            val cleanEmail = inviteeEmail.trim().lowercase()
-            require(cleanEmail.length in 3..150 && "@" in cleanEmail && "." in cleanEmail.substringAfter("@")) {
-                "Enter a valid invitee email address"
-            }
-            val invite = RoleInvite(
-                orgId = org.id,
-                orgName = org.name.take(120),
-                propertyIds = propertyIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20),
-                inviterUid = uid,
-                inviterName = inviterName.trim().ifBlank { "Organization Owner" }.take(100),
-                inviteeEmail = cleanEmail,
-                role = role.name,
-                status = InviteStatus.PENDING.name
-            )
-            inviteRef.set(invite.toCreateMap()).await()
-            writeAuditLogSafe(
-                orgId = org.id,
-                actorUid = uid,
-                actorName = inviterName,
-                action = "CREATE_INVITE",
-                entityType = "RoleInvite",
-                entityId = inviteRef.id,
-                details = "Invited $cleanEmail as ${role.name} in ${org.name}"
-            )
-            Result.success(inviteRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, inviteRef.path)
-            Result.failure(e)
         }
     }
 
@@ -446,80 +459,85 @@ class UserOrgRepository(
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val invitePath = "role_invites/${invite.id}"
-        return try {
-            require(invite.id.isNotBlank()) { "Invite ID is required" }
-            if (invite.statusEnum() != InviteStatus.PENDING) {
-                return Result.failure(IllegalStateException("This invitation is no longer pending."))
-            }
-            if (invite.role == UserRole.ADMIN.name) {
-                return Result.failure(SecurityException("Invalid role invitation target."))
-            }
-            val authEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-            if (authEmail.isBlank() || authEmail != invite.inviteeEmail.trim().lowercase()) {
-                return Result.failure(SecurityException("Signed-in email does not match this invitation."))
-            }
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_accept_invite",
+            attributes = mapOf("role" to invite.role)
+        ) {
+            try {
+                require(invite.id.isNotBlank()) { "Invite ID is required" }
+                if (invite.statusEnum() != InviteStatus.PENDING) {
+                    return@traceResultOperation Result.failure(IllegalStateException("This invitation is no longer pending."))
+                }
+                if (invite.role == UserRole.ADMIN.name) {
+                    return@traceResultOperation Result.failure(SecurityException("Invalid role invitation target."))
+                }
+                val authEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+                if (authEmail.isBlank() || authEmail != invite.inviteeEmail.trim().lowercase()) {
+                    return@traceResultOperation Result.failure(SecurityException("Signed-in email does not match this invitation."))
+                }
 
-            val updatedRoles = if (invite.role in currentProfile.roles) {
-                currentProfile.roles
-            } else {
-                (currentProfile.roles + invite.role).distinct().take(5)
-            }
+                val updatedRoles = if (invite.role in currentProfile.roles) {
+                    currentProfile.roles
+                } else {
+                    (currentProfile.roles + invite.role).distinct().take(5)
+                }
 
-            val batch = db.batch()
-            batch.update(
-                db.collection("role_invites").document(invite.id),
-                mapOf(
-                    "status" to InviteStatus.ACCEPTED.name,
-                    "acceptedByUid" to uid,
-                    "updatedAt" to FieldValue.serverTimestamp()
+                val batch = db.batch()
+                batch.update(
+                    db.collection("role_invites").document(invite.id),
+                    mapOf(
+                        "status" to InviteStatus.ACCEPTED.name,
+                        "acceptedByUid" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
-            batch.update(
-                db.collection("users").document(uid),
-                mapOf(
-                    "roles" to updatedRoles,
-                    "activeRole" to invite.role,
-                    "activeOrgId" to invite.orgId,
-                    "lastAcceptedInviteId" to invite.id,
-                    "updatedAt" to FieldValue.serverTimestamp()
+                batch.update(
+                    db.collection("users").document(uid),
+                    mapOf(
+                        "roles" to updatedRoles,
+                        "activeRole" to invite.role,
+                        "activeOrgId" to invite.orgId,
+                        "lastAcceptedInviteId" to invite.id,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
-            batch.update(
-                db.collection("organizations").document(invite.orgId),
-                mapOf(
-                    "memberUids" to FieldValue.arrayUnion(uid),
-                    "updatedAt" to FieldValue.serverTimestamp()
+                batch.update(
+                    db.collection("organizations").document(invite.orgId),
+                    mapOf(
+                        "memberUids" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
-            batch.commit().await()
+                batch.commit().await()
 
-            writeAuditLogSafe(
-                orgId = invite.orgId,
-                actorUid = uid,
-                actorName = currentProfile.fullName,
-                action = "ACCEPT_INVITE",
-                entityType = "RoleInvite",
-                entityId = invite.id,
-                details = "Accepted ${invite.role} role invitation for ${invite.orgName}"
-            )
-            db.collection("notifications").document().set(
-                AppNotification(
-                    recipientUid = invite.inviterUid,
-                    senderUid = uid,
+                writeAuditLogSafe(
                     orgId = invite.orgId,
-                    type = NotificationType.ANNOUNCEMENT.name,
-                    title = "Invitation Accepted",
-                    body = "${currentProfile.fullName} accepted the ${invite.roleEnum().label} invitation for ${invite.orgName}.",
-                    relatedEntityId = invite.id,
-                    read = false
-                ).toCreateMap()
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, invitePath)
-            Result.failure(e)
+                    actorUid = uid,
+                    actorName = currentProfile.fullName,
+                    action = "ACCEPT_INVITE",
+                    entityType = "RoleInvite",
+                    entityId = invite.id,
+                    details = "Accepted ${invite.role} role invitation for ${invite.orgName}"
+                )
+                db.collection("notifications").document().set(
+                    AppNotification(
+                        recipientUid = invite.inviterUid,
+                        senderUid = uid,
+                        orgId = invite.orgId,
+                        type = NotificationType.ANNOUNCEMENT.name,
+                        title = "Invitation Accepted",
+                        body = "${currentProfile.fullName} accepted the ${invite.roleEnum().label} invitation for ${invite.orgName}.",
+                        relatedEntityId = invite.id,
+                        read = false
+                    ).toCreateMap()
+                ).await()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, invitePath)
+                Result.failure(e)
+            }
         }
     }
 
@@ -588,46 +606,48 @@ class UserOrgRepository(
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val path = "users/${targetUser.userId}"
-        return try {
-            if (!isBootstrappedAdminEmail()) {
-                return Result.failure(SecurityException("Only a verified Administrator can modify user roles."))
-            }
-            val safeRoleNames = newRoles
-                .filter { it != UserRole.ADMIN || targetUser.email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true) }
-                .map { it.name }
-                .distinct()
-            require(safeRoleNames.isNotEmpty()) { "User must retain at least one role" }
+        return PerformanceMonitor.traceResultOperation("net_fs_admin_update_roles") {
+            try {
+                if (!isBootstrappedAdminEmail()) {
+                    return@traceResultOperation Result.failure(SecurityException("Only a verified Administrator can modify user roles."))
+                }
+                val safeRoleNames = newRoles
+                    .filter { it != UserRole.ADMIN || targetUser.email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true) }
+                    .map { it.name }
+                    .distinct()
+                require(safeRoleNames.isNotEmpty()) { "User must retain at least one role" }
 
-            val nextActive = if (targetUser.activeRole in safeRoleNames) {
-                targetUser.activeRole
-            } else {
-                safeRoleNames.first()
-            }
+                val nextActive = if (targetUser.activeRole in safeRoleNames) {
+                    targetUser.activeRole
+                } else {
+                    safeRoleNames.first()
+                }
 
-            db.collection("users").document(targetUser.userId).update(
-                mapOf(
-                    "roles" to safeRoleNames,
-                    "activeRole" to nextActive,
-                    "updatedAt" to FieldValue.serverTimestamp()
+                db.collection("users").document(targetUser.userId).update(
+                    mapOf(
+                        "roles" to safeRoleNames,
+                        "activeRole" to nextActive,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+
+                val granted = safeRoleNames.size >= targetUser.roles.size
+                writeAuditLogSafe(
+                    orgId = "user_$uid",
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = if (granted) "GRANT_ROLE" else "REVOKE_ROLE",
+                    entityType = "UserProfile",
+                    entityId = targetUser.userId,
+                    details = "Updated roles for ${targetUser.email} from ${targetUser.roles.joinToString()} to ${safeRoleNames.joinToString()}"
                 )
-            ).await()
-
-            val granted = safeRoleNames.size >= targetUser.roles.size
-            writeAuditLogSafe(
-                orgId = "user_$uid",
-                actorUid = uid,
-                actorName = actorName,
-                action = if (granted) "GRANT_ROLE" else "REVOKE_ROLE",
-                entityType = "UserProfile",
-                entityId = targetUser.userId,
-                details = "Updated roles for ${targetUser.email} from ${targetUser.roles.joinToString()} to ${safeRoleNames.joinToString()}"
-            )
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -668,51 +688,61 @@ class UserOrgRepository(
 
     suspend fun setUserSuspended(targetUid: String, suspended: Boolean, actorName: String = "Administrator"): Result<Unit> {
         val path = "users/$targetUid"
-        return try {
-            val uid = requireUserId()
-            db.collection("users").document(targetUid).update(
-                mapOf("suspended" to suspended, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
-            writeAuditLogSafe(
-                orgId = "user_$uid",
-                actorUid = uid,
-                actorName = actorName,
-                action = if (suspended) "SUSPEND_USER" else "REINSTATE_USER",
-                entityType = "UserProfile",
-                entityId = targetUid,
-                details = if (suspended) "Suspended user $targetUid" else "Reinstated user $targetUid"
-            )
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_admin_suspend_user",
+            attributes = mapOf("suspended" to suspended.toString())
+        ) {
+            try {
+                val uid = requireUserId()
+                db.collection("users").document(targetUid).update(
+                    mapOf("suspended" to suspended, "updatedAt" to FieldValue.serverTimestamp())
+                ).await()
+                writeAuditLogSafe(
+                    orgId = "user_$uid",
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = if (suspended) "SUSPEND_USER" else "REINSTATE_USER",
+                    entityType = "UserProfile",
+                    entityId = targetUid,
+                    details = if (suspended) "Suspended user $targetUid" else "Reinstated user $targetUid"
+                )
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                Result.failure(e)
+            }
         }
     }
 
     suspend fun setOrganizationSuspended(orgId: String, suspended: Boolean, actorName: String = "Administrator"): Result<Unit> {
         val path = "organizations/$orgId"
-        return try {
-            val uid = requireUserId()
-            db.collection("organizations").document(orgId).update(
-                mapOf("suspended" to suspended, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
-            writeAuditLogSafe(
-                orgId = orgId,
-                actorUid = uid,
-                actorName = actorName,
-                action = if (suspended) "SUSPEND_ORGANIZATION" else "REINSTATE_ORGANIZATION",
-                entityType = "Organization",
-                entityId = orgId,
-                details = if (suspended) "Suspended organization $orgId" else "Reinstated organization $orgId"
-            )
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_admin_suspend_org",
+            attributes = mapOf("suspended" to suspended.toString())
+        ) {
+            try {
+                val uid = requireUserId()
+                db.collection("organizations").document(orgId).update(
+                    mapOf("suspended" to suspended, "updatedAt" to FieldValue.serverTimestamp())
+                ).await()
+                writeAuditLogSafe(
+                    orgId = orgId,
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = if (suspended) "SUSPEND_ORGANIZATION" else "REINSTATE_ORGANIZATION",
+                    entityType = "Organization",
+                    entityId = orgId,
+                    details = if (suspended) "Suspended organization $orgId" else "Reinstated organization $orgId"
+                )
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -723,60 +753,65 @@ class UserOrgRepository(
     ): Result<Unit> {
         val cleanOrgId = orgId.trim()
         val path = "organizations/$cleanOrgId"
-        return try {
-            val uid = requireUserId()
-            require(cleanOrgId.isNotBlank()) { "Organization ID is required" }
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_admin_verify_org",
+            attributes = mapOf("verified" to verified.toString())
+        ) {
+            try {
+                val uid = requireUserId()
+                require(cleanOrgId.isNotBlank()) { "Organization ID is required" }
 
-            val updates = mutableMapOf<String, Any>(
-                "verified" to verified,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (verified) {
-                updates["verifiedAtEpochMs"] = System.currentTimeMillis()
-                updates["verifiedByUid"] = uid
-            } else {
-                updates["verifiedAtEpochMs"] = FieldValue.delete()
-                updates["verifiedByUid"] = FieldValue.delete()
-            }
-            db.collection("organizations").document(cleanOrgId).update(updates).await()
-
-            // Propagate verified badge to all properties and units owned by this org
-            val propsSnap = db.collection("properties").whereEqualTo("orgId", cleanOrgId).get().await()
-            val unitsSnap = db.collection("units").whereEqualTo("orgId", cleanOrgId).get().await()
-            val allRefs = propsSnap.documents.map { it.reference } + unitsSnap.documents.map { it.reference }
-            allRefs.chunked(400).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { ref ->
-                    batch.update(
-                        ref,
-                        mapOf(
-                            "landlordVerified" to verified,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                batch.commit().await()
-            }
-
-            writeAuditLogSafe(
-                orgId = cleanOrgId,
-                actorUid = uid,
-                actorName = actorName,
-                action = if (verified) "VERIFY_ORGANIZATION" else "REVOKE_ORG_VERIFICATION",
-                entityType = "Organization",
-                entityId = cleanOrgId,
-                details = if (verified) {
-                    "Verified landlord organization $cleanOrgId and synced ${allRefs.size} property/unit records"
+                val updates = mutableMapOf<String, Any>(
+                    "verified" to verified,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (verified) {
+                    updates["verifiedAtEpochMs"] = System.currentTimeMillis()
+                    updates["verifiedByUid"] = uid
                 } else {
-                    "Revoked verification for organization $cleanOrgId"
+                    updates["verifiedAtEpochMs"] = FieldValue.delete()
+                    updates["verifiedByUid"] = FieldValue.delete()
                 }
-            )
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+                db.collection("organizations").document(cleanOrgId).update(updates).await()
+
+                // Propagate verified badge to all properties and units owned by this org
+                val propsSnap = db.collection("properties").whereEqualTo("orgId", cleanOrgId).get().await()
+                val unitsSnap = db.collection("units").whereEqualTo("orgId", cleanOrgId).get().await()
+                val allRefs = propsSnap.documents.map { it.reference } + unitsSnap.documents.map { it.reference }
+                allRefs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { ref ->
+                        batch.update(
+                            ref,
+                            mapOf(
+                                "landlordVerified" to verified,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+
+                writeAuditLogSafe(
+                    orgId = cleanOrgId,
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = if (verified) "VERIFY_ORGANIZATION" else "REVOKE_ORG_VERIFICATION",
+                    entityType = "Organization",
+                    entityId = cleanOrgId,
+                    details = if (verified) {
+                        "Verified landlord organization $cleanOrgId and synced ${allRefs.size} property/unit records"
+                    } else {
+                        "Revoked verification for organization $cleanOrgId"
+                    }
+                )
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -820,21 +855,26 @@ class UserOrgRepository(
 
     suspend fun updateReportedIssueStatus(issueId: String, status: String, adminNotes: String): Result<Unit> {
         val path = "reported_issues/$issueId"
-        return try {
-            requireUserId()
-            db.collection("reported_issues").document(issueId).update(
-                mapOf(
-                    "status" to status,
-                    "adminNotes" to adminNotes.trim().take(800),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_admin_resolve_issue",
+            attributes = mapOf("issue_status" to status)
+        ) {
+            try {
+                requireUserId()
+                db.collection("reported_issues").document(issueId).update(
+                    mapOf(
+                        "status" to status,
+                        "adminNotes" to adminNotes.trim().take(800),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                Result.failure(e)
+            }
         }
     }
 

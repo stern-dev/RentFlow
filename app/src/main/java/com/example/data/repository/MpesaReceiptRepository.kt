@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.guardFirestoreReads
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.domain.finance.MpesaSmsParser
 import com.example.domain.model.MpesaCaptureSource
 import com.example.domain.model.MpesaReceipt
@@ -92,61 +93,66 @@ class MpesaReceiptRepository(
             return Result.failure(SecurityException("Cannot stage M-Pesa receipts for another user."))
         }
 
-        val staged = mutableListOf<MpesaReceipt>()
-        for (parsed in parsedList) {
-            val docId = "mpesa_${parsed.transactionCode}"
-            val docRef = collectionFor(signedInUid).document(docId)
-            val path = docRef.path
-            try {
-                val existingSnap = docRef.get().await()
-                if (!existingSnap.exists()) {
-                    val receipt = MpesaReceipt(
-                        id = docId,
-                        userId = signedInUid,
-                        transactionCode = parsed.transactionCode,
-                        amountCents = parsed.amountCents,
-                        direction = parsed.direction.name,
-                        counterpartyName = parsed.counterpartyName,
-                        counterpartyPhone = parsed.counterpartyPhone,
-                        accountReference = parsed.accountReference,
-                        shortcode = parsed.shortcode,
-                        captureSource = source.name,
-                        status = MpesaReceiptStatus.STAGED.name,
-                        rawSnippet = parsed.rawSnippet,
-                        transactionTimestampMs = parsed.transactionTimestampMs
-                    )
-                    docRef.set(receipt.toCreateMap()).await()
-                    staged += receipt
-                } else {
-                    val existing = existingSnap.toObject(MpesaReceipt::class.java)
-                    if (existing != null) {
-                        val existingStatus = existing.statusEnum()
-                        if (existingStatus == MpesaReceiptStatus.DISMISSED && source != MpesaCaptureSource.NOTIFICATION) {
-                            docRef.update(
-                                mapOf(
-                                    "status" to MpesaReceiptStatus.STAGED.name,
-                                    "captureSource" to source.name,
-                                    "updatedAt" to FieldValue.serverTimestamp()
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_stage_mpesa_receipts",
+            attributes = mapOf("source" to source.name)
+        ) {
+            val staged = mutableListOf<MpesaReceipt>()
+            for (parsed in parsedList) {
+                val docId = "mpesa_${parsed.transactionCode}"
+                val docRef = collectionFor(signedInUid).document(docId)
+                val path = docRef.path
+                try {
+                    val existingSnap = docRef.get().await()
+                    if (!existingSnap.exists()) {
+                        val receipt = MpesaReceipt(
+                            id = docId,
+                            userId = signedInUid,
+                            transactionCode = parsed.transactionCode,
+                            amountCents = parsed.amountCents,
+                            direction = parsed.direction.name,
+                            counterpartyName = parsed.counterpartyName,
+                            counterpartyPhone = parsed.counterpartyPhone,
+                            accountReference = parsed.accountReference,
+                            shortcode = parsed.shortcode,
+                            captureSource = source.name,
+                            status = MpesaReceiptStatus.STAGED.name,
+                            rawSnippet = parsed.rawSnippet,
+                            transactionTimestampMs = parsed.transactionTimestampMs
+                        )
+                        docRef.set(receipt.toCreateMap()).await()
+                        staged += receipt
+                    } else {
+                        val existing = existingSnap.toObject(MpesaReceipt::class.java)
+                        if (existing != null) {
+                            val existingStatus = existing.statusEnum()
+                            if (existingStatus == MpesaReceiptStatus.DISMISSED && source != MpesaCaptureSource.NOTIFICATION) {
+                                docRef.update(
+                                    mapOf(
+                                        "status" to MpesaReceiptStatus.STAGED.name,
+                                        "captureSource" to source.name,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                                staged += existing.copy(
+                                    id = docId,
+                                    status = MpesaReceiptStatus.STAGED.name,
+                                    captureSource = source.name
                                 )
-                            ).await()
-                            staged += existing.copy(
-                                id = docId,
-                                status = MpesaReceiptStatus.STAGED.name,
-                                captureSource = source.name
-                            )
-                        } else {
-                            staged += existing.copy(id = docId)
+                            } else {
+                                staged += existing.copy(id = docId)
+                            }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, OperationType.WRITE, path)
+                    return@traceResultOperation Result.failure(e)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.WRITE, path)
-                return Result.failure(e)
             }
+            Result.success(staged)
         }
-        return Result.success(staged)
     }
 
     suspend fun markReconciled(

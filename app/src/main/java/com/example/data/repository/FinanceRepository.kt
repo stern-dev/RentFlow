@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.guardFirestoreReads
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.FinancialEngine
 import com.example.domain.finance.LeaseAutomationEngine
@@ -293,172 +294,177 @@ class FinanceRepository(
         schedules: List<RecurringInvoiceSchedule> = emptyList(),
         issueAsDraft: Boolean = false
     ): Result<Int> {
-        return try {
-            val uid = requireUserId()
-            val cleanPeriod = billingPeriod.trim()
-            require(CurrencyUtils.isValidBillingPeriod(cleanPeriod)) {
-                "Billing period must be in YYYY-MM format (e.g. 2026-11)"
-            }
-            require(extraChargesCents >= 0L) { "Extra charges cannot be negative" }
-            val activeLeases = leases.filter { it.statusEnum() == LeaseStatus.ACTIVE }
-            val scheduleByLease = schedules.associateBy { it.leaseId }
-            val nowMs = System.currentTimeMillis()
-            var createdCount = 0
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_generate_invoices",
+            attributes = mapOf("draft" to issueAsDraft.toString())
+        ) {
+            try {
+                val uid = requireUserId()
+                val cleanPeriod = billingPeriod.trim()
+                require(CurrencyUtils.isValidBillingPeriod(cleanPeriod)) {
+                    "Billing period must be in YYYY-MM format (e.g. 2026-11)"
+                }
+                require(extraChargesCents >= 0L) { "Extra charges cannot be negative" }
+                val activeLeases = leases.filter { it.statusEnum() == LeaseStatus.ACTIVE }
+                val scheduleByLease = schedules.associateBy { it.leaseId }
+                val nowMs = System.currentTimeMillis()
+                var createdCount = 0
 
-            for (lease in activeLeases) {
-                val schedule = scheduleByLease[lease.id]
-                val baseRent = schedule?.amountCents?.takeIf { it > 0L } ?: lease.rentCents
-                val rentResult = LeaseAutomationEngine.computeBillingPeriodRentCents(lease, cleanPeriod, baseRent)
-                if (rentResult.rentCents <= 0L) continue
+                for (lease in activeLeases) {
+                    val schedule = scheduleByLease[lease.id]
+                    val baseRent = schedule?.amountCents?.takeIf { it > 0L } ?: lease.rentCents
+                    val rentResult = LeaseAutomationEngine.computeBillingPeriodRentCents(lease, cleanPeriod, baseRent)
+                    if (rentResult.rentCents <= 0L) continue
 
-                val deterministicId = "${lease.id}_$cleanPeriod".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-                val docRef = db.collection("invoices").document(deterministicId)
-                val schedRef = db.collection("recurring_invoices").document(schedule?.id?.takeIf { it.isNotBlank() } ?: lease.id)
-                val exists = docRef.get().await().exists()
-                if (exists) continue
+                    val deterministicId = "${lease.id}_$cleanPeriod".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                    val docRef = db.collection("invoices").document(deterministicId)
+                    val schedRef = db.collection("recurring_invoices").document(schedule?.id?.takeIf { it.isNotBlank() } ?: lease.id)
+                    val exists = docRef.get().await().exists()
+                    if (exists) continue
 
-                val prevOutstanding = existingInvoices
-                    .filter {
-                        it.leaseId == lease.id &&
-                            it.billingPeriod != cleanPeriod &&
-                            it.statusEnum() != InvoiceStatus.CANCELLED &&
-                            it.statusEnum() != InvoiceStatus.DRAFT &&
-                            it.outstandingCents > 0L
+                    val prevOutstanding = existingInvoices
+                        .filter {
+                            it.leaseId == lease.id &&
+                                it.billingPeriod != cleanPeriod &&
+                                it.statusEnum() != InvoiceStatus.CANCELLED &&
+                                it.statusEnum() != InvoiceStatus.DRAFT &&
+                                it.outstandingCents > 0L
+                        }
+                        .sumOf { it.outstandingCents }
+
+                    val totalExtras = extraChargesCents.coerceAtLeast(0L) +
+                        (schedule?.recurringExtraCents?.coerceAtLeast(0L) ?: 0L)
+                    val combinedExtraNote = listOfNotNull(
+                        extraChargesNote?.trim()?.takeIf { it.isNotBlank() },
+                        schedule?.recurringExtraNote?.trim()?.takeIf { it.isNotBlank() && (schedule.recurringExtraCents > 0L) }
+                    ).joinToString(" • ").take(300).takeIf { it.isNotBlank() }
+
+                    val totalDue = (rentResult.rentCents + totalExtras + prevOutstanding).coerceAtMost(2_000_000_000L)
+                    val creditToApply = if (issueAsDraft) 0L else minOf(lease.creditBalanceCents.coerceAtLeast(0L), totalDue)
+                    val outstanding = (totalDue - creditToApply).coerceAtLeast(0L)
+                    val status = when {
+                        issueAsDraft -> InvoiceStatus.DRAFT
+                        outstanding == 0L -> InvoiceStatus.PAID
+                        creditToApply > 0L -> InvoiceStatus.PARTIALLY_PAID
+                        else -> InvoiceStatus.ISSUED
                     }
-                    .sumOf { it.outstandingCents }
 
-                val totalExtras = extraChargesCents.coerceAtLeast(0L) +
-                    (schedule?.recurringExtraCents?.coerceAtLeast(0L) ?: 0L)
-                val combinedExtraNote = listOfNotNull(
-                    extraChargesNote?.trim()?.takeIf { it.isNotBlank() },
-                    schedule?.recurringExtraNote?.trim()?.takeIf { it.isNotBlank() && (schedule.recurringExtraCents > 0L) }
-                ).joinToString(" • ").take(300).takeIf { it.isNotBlank() }
+                    val dueDay = (schedule?.billingDayOfMonth ?: lease.dueDayOfMonth).coerceIn(1L, 28L).toInt()
+                    val leadDays = (schedule?.leadDays ?: lease.billingLeadDays).coerceIn(0L, 15L).toInt()
+                    val invoiceNumber = "INV-${cleanPeriod.replace("-", "")}-${lease.unitNumber.take(6).uppercase()}"
+                    val dueDateMs = CurrencyUtils.computeDueDateEpochMs(cleanPeriod, dueDay)
+                    val billingDateMs = LeaseAutomationEngine.computeCycleBillingDateMs(cleanPeriod, dueDay, leadDays)
+                    val graceEndsMs = LeaseAutomationEngine.computeGracePeriodEndsMs(dueDateMs, lease.gracePeriodDays)
 
-                val totalDue = (rentResult.rentCents + totalExtras + prevOutstanding).coerceAtMost(2_000_000_000L)
-                val creditToApply = if (issueAsDraft) 0L else minOf(lease.creditBalanceCents.coerceAtLeast(0L), totalDue)
-                val outstanding = (totalDue - creditToApply).coerceAtLeast(0L)
-                val status = when {
-                    issueAsDraft -> InvoiceStatus.DRAFT
-                    outstanding == 0L -> InvoiceStatus.PAID
-                    creditToApply > 0L -> InvoiceStatus.PARTIALLY_PAID
-                    else -> InvoiceStatus.ISSUED
+                    val invoice = Invoice(
+                        invoiceNumber = invoiceNumber,
+                        scheduleId = schedule?.id?.takeIf { it.isNotBlank() } ?: lease.id,
+                        leaseId = lease.id,
+                        orgId = lease.orgId,
+                        propertyId = lease.propertyId,
+                        propertyName = lease.propertyName,
+                        unitId = lease.unitId,
+                        unitNumber = lease.unitNumber,
+                        ownerUid = lease.ownerUid,
+                        managerUids = lease.managerUids,
+                        authorizedUids = lease.authorizedUids,
+                        tenantUid = lease.tenantUid,
+                        tenantName = lease.tenantName,
+                        billingPeriod = cleanPeriod,
+                        billingDateEpochMs = billingDateMs,
+                        rentCents = rentResult.rentCents,
+                        extraChargesCents = totalExtras,
+                        extraChargesNote = combinedExtraNote,
+                        previousBalanceCents = prevOutstanding,
+                        totalDueCents = totalDue,
+                        paidCents = creditToApply,
+                        outstandingCents = outstanding,
+                        dueDateEpochMs = dueDateMs,
+                        issuedAtEpochMs = if (issueAsDraft) null else nowMs,
+                        paidAtEpochMs = if (!issueAsDraft && outstanding == 0L) nowMs else null,
+                        status = status.name,
+                        gracePeriodEndsEpochMs = graceEndsMs,
+                        prorated = rentResult.prorated,
+                        prorationNote = rentResult.prorationNote
+                    )
+
+                    val created = db.runTransaction { tx ->
+                        if (tx.get(docRef).exists()) return@runTransaction false
+                        val schedSnap = tx.get(schedRef)
+                        tx.set(docRef, invoice.toCreateMap())
+                        if (!issueAsDraft && creditToApply > 0L) {
+                            val leaseRef = db.collection("leases").document(lease.id)
+                            val remainingCredit = (lease.creditBalanceCents - creditToApply).coerceAtLeast(0L)
+                            tx.update(
+                                leaseRef,
+                                mapOf(
+                                    "creditBalanceCents" to remainingCredit,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        if (schedSnap.exists()) {
+                            val nextBillingMs = LeaseAutomationEngine.computeNextBillingEpochMs(cleanPeriod, dueDay, leadDays)
+                            tx.update(
+                                schedRef,
+                                mapOf(
+                                    "lastBilledPeriod" to cleanPeriod,
+                                    "lastInvoiceId" to deterministicId,
+                                    "lastBilledAtEpochMs" to nowMs,
+                                    "nextBillingEpochMs" to nextBillingMs,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        true
+                    }.await()
+                    if (!created) continue
+
+                    if (!issueAsDraft) {
+                        db.collection("notifications").document().set(
+                            AppNotification(
+                                recipientUid = lease.tenantUid,
+                                senderUid = uid,
+                                orgId = lease.orgId,
+                                type = NotificationType.INVOICE.name,
+                                title = "New Rent Invoice (${CurrencyUtils.billingPeriodLabel(cleanPeriod)})",
+                                body = "$invoiceNumber: ${CurrencyUtils.formatKes(outstanding, true)} due ${CurrencyUtils.formatDate(dueDateMs)}",
+                                relatedEntityId = deterministicId,
+                                read = false
+                            ).toCreateMap()
+                        ).await()
+                        if (status == InvoiceStatus.PAID) {
+                            triggerReceiptGenerationForPaidInvoice(
+                                invoice = invoice.copy(id = deterministicId),
+                                actorName = actorName,
+                                nowMs = nowMs
+                            )
+                        }
+                    }
+
+                    createdCount++
                 }
 
-                val dueDay = (schedule?.billingDayOfMonth ?: lease.dueDayOfMonth).coerceIn(1L, 28L).toInt()
-                val leadDays = (schedule?.leadDays ?: lease.billingLeadDays).coerceIn(0L, 15L).toInt()
-                val invoiceNumber = "INV-${cleanPeriod.replace("-", "")}-${lease.unitNumber.take(6).uppercase()}"
-                val dueDateMs = CurrencyUtils.computeDueDateEpochMs(cleanPeriod, dueDay)
-                val billingDateMs = LeaseAutomationEngine.computeCycleBillingDateMs(cleanPeriod, dueDay, leadDays)
-                val graceEndsMs = LeaseAutomationEngine.computeGracePeriodEndsMs(dueDateMs, lease.gracePeriodDays)
-
-                val invoice = Invoice(
-                    invoiceNumber = invoiceNumber,
-                    scheduleId = schedule?.id?.takeIf { it.isNotBlank() } ?: lease.id,
-                    leaseId = lease.id,
-                    orgId = lease.orgId,
-                    propertyId = lease.propertyId,
-                    propertyName = lease.propertyName,
-                    unitId = lease.unitId,
-                    unitNumber = lease.unitNumber,
-                    ownerUid = lease.ownerUid,
-                    managerUids = lease.managerUids,
-                    authorizedUids = lease.authorizedUids,
-                    tenantUid = lease.tenantUid,
-                    tenantName = lease.tenantName,
-                    billingPeriod = cleanPeriod,
-                    billingDateEpochMs = billingDateMs,
-                    rentCents = rentResult.rentCents,
-                    extraChargesCents = totalExtras,
-                    extraChargesNote = combinedExtraNote,
-                    previousBalanceCents = prevOutstanding,
-                    totalDueCents = totalDue,
-                    paidCents = creditToApply,
-                    outstandingCents = outstanding,
-                    dueDateEpochMs = dueDateMs,
-                    issuedAtEpochMs = if (issueAsDraft) null else nowMs,
-                    paidAtEpochMs = if (!issueAsDraft && outstanding == 0L) nowMs else null,
-                    status = status.name,
-                    gracePeriodEndsEpochMs = graceEndsMs,
-                    prorated = rentResult.prorated,
-                    prorationNote = rentResult.prorationNote
-                )
-
-                val created = db.runTransaction { tx ->
-                    if (tx.get(docRef).exists()) return@runTransaction false
-                    val schedSnap = tx.get(schedRef)
-                    tx.set(docRef, invoice.toCreateMap())
-                    if (!issueAsDraft && creditToApply > 0L) {
-                        val leaseRef = db.collection("leases").document(lease.id)
-                        val remainingCredit = (lease.creditBalanceCents - creditToApply).coerceAtLeast(0L)
-                        tx.update(
-                            leaseRef,
-                            mapOf(
-                                "creditBalanceCents" to remainingCredit,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                    if (schedSnap.exists()) {
-                        val nextBillingMs = LeaseAutomationEngine.computeNextBillingEpochMs(cleanPeriod, dueDay, leadDays)
-                        tx.update(
-                            schedRef,
-                            mapOf(
-                                "lastBilledPeriod" to cleanPeriod,
-                                "lastInvoiceId" to deterministicId,
-                                "lastBilledAtEpochMs" to nowMs,
-                                "nextBillingEpochMs" to nextBillingMs,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                    true
-                }.await()
-                if (!created) continue
-
-                if (!issueAsDraft) {
-                    db.collection("notifications").document().set(
-                        AppNotification(
-                            recipientUid = lease.tenantUid,
-                            senderUid = uid,
-                            orgId = lease.orgId,
-                            type = NotificationType.INVOICE.name,
-                            title = "New Rent Invoice (${CurrencyUtils.billingPeriodLabel(cleanPeriod)})",
-                            body = "$invoiceNumber: ${CurrencyUtils.formatKes(outstanding, true)} due ${CurrencyUtils.formatDate(dueDateMs)}",
-                            relatedEntityId = deterministicId,
-                            read = false
+                if (createdCount > 0 && activeLeases.isNotEmpty()) {
+                    db.collection("audit_logs").document().set(
+                        AuditLog(
+                            orgId = activeLeases.first().orgId,
+                            actorUid = uid,
+                            actorName = actorName,
+                            action = if (issueAsDraft) "STAGE_DRAFT_INVOICES" else "GENERATE_INVOICES",
+                            entityType = "Invoice",
+                            entityId = cleanPeriod,
+                            details = "${if (issueAsDraft) "Staged" else "Generated"} $createdCount monthly invoice(s) for $cleanPeriod"
                         ).toCreateMap()
                     ).await()
-                    if (status == InvoiceStatus.PAID) {
-                        triggerReceiptGenerationForPaidInvoice(
-                            invoice = invoice.copy(id = deterministicId),
-                            actorName = actorName,
-                            nowMs = nowMs
-                        )
-                    }
                 }
-
-                createdCount++
+                Result.success(createdCount)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, "invoices")
+                Result.failure(e)
             }
-
-            if (createdCount > 0 && activeLeases.isNotEmpty()) {
-                db.collection("audit_logs").document().set(
-                    AuditLog(
-                        orgId = activeLeases.first().orgId,
-                        actorUid = uid,
-                        actorName = actorName,
-                        action = if (issueAsDraft) "STAGE_DRAFT_INVOICES" else "GENERATE_INVOICES",
-                        entityType = "Invoice",
-                        entityId = cleanPeriod,
-                        details = "${if (issueAsDraft) "Staged" else "Generated"} $createdCount monthly invoice(s) for $cleanPeriod"
-                    ).toCreateMap()
-                ).await()
-            }
-            Result.success(createdCount)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, "invoices")
-            Result.failure(e)
         }
     }
 
@@ -833,62 +839,70 @@ class FinanceRepository(
         matchedReceiptId: String? = null
     ): Result<String> {
         val docRef = db.collection("payments").document()
-        return try {
-            val uid = requireUserId()
-            val cleanRef = referenceCode.trim()
-            require(CurrencyUtils.isValidMpesaReference(cleanRef)) {
-                "Reference code must be 4-30 alphanumeric characters or hyphens"
-            }
-            require(amountCents > 0L) { "Payment amount must be greater than zero" }
-
-            val payment = Payment(
-                referenceCode = cleanRef.uppercase().take(60),
-                leaseId = lease.id,
-                invoiceId = invoiceId?.takeIf { it.isNotBlank() },
-                orgId = lease.orgId,
-                propertyId = lease.propertyId,
-                propertyName = lease.propertyName,
-                unitId = lease.unitId,
-                unitNumber = lease.unitNumber,
-                ownerUid = lease.ownerUid,
-                managerUids = lease.managerUids,
-                authorizedUids = lease.authorizedUids,
-                tenantUid = lease.tenantUid,
-                tenantName = lease.tenantName,
-                amountCents = amountCents,
-                method = method.name,
-                paymentMethodId = paymentMethodId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
-                paymentChannelType = paymentChannelType?.name,
-                paymentShortcode = paymentShortcode?.trim()?.take(40)?.takeIf { it.isNotBlank() },
-                simulatedCheckout = simulatedCheckout,
-                paymentDateEpochMs = System.currentTimeMillis(),
-                status = PaymentStatus.PENDING_VERIFICATION.name,
-                recordedByUid = uid,
-                verificationSource = verificationSource?.name,
-                matchedReceiptId = matchedReceiptId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_submit_payment",
+            attributes = mapOf(
+                "method" to method.name,
+                "simulated" to simulatedCheckout.toString()
             )
-            docRef.set(payment.toCreateMap()).await()
+        ) {
+            try {
+                val uid = requireUserId()
+                val cleanRef = referenceCode.trim()
+                require(CurrencyUtils.isValidMpesaReference(cleanRef)) {
+                    "Reference code must be 4-30 alphanumeric characters or hyphens"
+                }
+                require(amountCents > 0L) { "Payment amount must be greater than zero" }
 
-            if (uid == lease.tenantUid) {
-                db.collection("notifications").document().set(
-                    AppNotification(
-                        recipientUid = lease.ownerUid,
-                        senderUid = uid,
-                        orgId = lease.orgId,
-                        type = NotificationType.PAYMENT.name,
-                        title = "Payment Submitted for Verification",
-                        body = "${lease.tenantName} submitted ${CurrencyUtils.formatKes(amountCents, true)} (${payment.referenceCode})",
-                        relatedEntityId = docRef.id,
-                        read = false
-                    ).toCreateMap()
-                ).await()
+                val payment = Payment(
+                    referenceCode = cleanRef.uppercase().take(60),
+                    leaseId = lease.id,
+                    invoiceId = invoiceId?.takeIf { it.isNotBlank() },
+                    orgId = lease.orgId,
+                    propertyId = lease.propertyId,
+                    propertyName = lease.propertyName,
+                    unitId = lease.unitId,
+                    unitNumber = lease.unitNumber,
+                    ownerUid = lease.ownerUid,
+                    managerUids = lease.managerUids,
+                    authorizedUids = lease.authorizedUids,
+                    tenantUid = lease.tenantUid,
+                    tenantName = lease.tenantName,
+                    amountCents = amountCents,
+                    method = method.name,
+                    paymentMethodId = paymentMethodId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+                    paymentChannelType = paymentChannelType?.name,
+                    paymentShortcode = paymentShortcode?.trim()?.take(40)?.takeIf { it.isNotBlank() },
+                    simulatedCheckout = simulatedCheckout,
+                    paymentDateEpochMs = System.currentTimeMillis(),
+                    status = PaymentStatus.PENDING_VERIFICATION.name,
+                    recordedByUid = uid,
+                    verificationSource = verificationSource?.name,
+                    matchedReceiptId = matchedReceiptId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+                )
+                docRef.set(payment.toCreateMap()).await()
+
+                if (uid == lease.tenantUid) {
+                    db.collection("notifications").document().set(
+                        AppNotification(
+                            recipientUid = lease.ownerUid,
+                            senderUid = uid,
+                            orgId = lease.orgId,
+                            type = NotificationType.PAYMENT.name,
+                            title = "Payment Submitted for Verification",
+                            body = "${lease.tenantName} submitted ${CurrencyUtils.formatKes(amountCents, true)} (${payment.referenceCode})",
+                            relatedEntityId = docRef.id,
+                            read = false
+                        ).toCreateMap()
+                    ).await()
+                }
+                Result.success(docRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                Result.failure(e)
             }
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
         }
     }
 
@@ -902,121 +916,126 @@ class FinanceRepository(
         matchedReceiptId: String? = null
     ): Result<String> {
         val paymentPath = "payments/${payment.id}"
-        return try {
-            val uid = requireUserId()
-            require(payment.statusEnum() == PaymentStatus.PENDING_VERIFICATION) {
-                "Only pending payments can be verified"
-            }
-
-            val plan = FinancialEngine.planInvoiceAllocation(
-                paymentAmountCents = payment.amountCents,
-                existingCreditCents = lease.creditBalanceCents,
-                openInvoices = leaseInvoices
-            )
-            val receiptNum = "RCP-${UUID.randomUUID().toString().take(8).uppercase()}"
-
-            val paidAtNow = db.runTransaction { tx ->
-                val paymentRef = db.collection("payments").document(payment.id)
-                val leaseRef = db.collection("leases").document(lease.id)
-                val freshPay = tx.get(paymentRef)
-                check(freshPay.getString("status") == PaymentStatus.PENDING_VERIFICATION.name) {
-                    "Payment already processed"
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_verify_payment",
+            attributes = mapOf("source" to verificationSource.name)
+        ) {
+            try {
+                val uid = requireUserId()
+                require(payment.statusEnum() == PaymentStatus.PENDING_VERIFICATION) {
+                    "Only pending payments can be verified"
                 }
 
-                val paidStamp = System.currentTimeMillis()
-                for (upd in plan.updates) {
-                    val invRef = db.collection("invoices").document(upd.invoiceId)
-                    val invUpdates = mutableMapOf<String, Any>(
-                        "paidCents" to upd.newPaidCents,
-                        "outstandingCents" to upd.newOutstandingCents,
-                        "status" to upd.newStatus.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    if (upd.newStatus == InvoiceStatus.PAID) {
-                        invUpdates["paidAtEpochMs"] = paidStamp
+                val plan = FinancialEngine.planInvoiceAllocation(
+                    paymentAmountCents = payment.amountCents,
+                    existingCreditCents = lease.creditBalanceCents,
+                    openInvoices = leaseInvoices
+                )
+                val receiptNum = "RCP-${UUID.randomUUID().toString().take(8).uppercase()}"
+
+                val paidAtNow = db.runTransaction { tx ->
+                    val paymentRef = db.collection("payments").document(payment.id)
+                    val leaseRef = db.collection("leases").document(lease.id)
+                    val freshPay = tx.get(paymentRef)
+                    check(freshPay.getString("status") == PaymentStatus.PENDING_VERIFICATION.name) {
+                        "Payment already processed"
                     }
-                    tx.update(invRef, invUpdates)
-                }
 
-                tx.update(
-                    leaseRef,
-                    mapOf(
-                        "creditBalanceCents" to plan.remainingCreditCents,
+                    val paidStamp = System.currentTimeMillis()
+                    for (upd in plan.updates) {
+                        val invRef = db.collection("invoices").document(upd.invoiceId)
+                        val invUpdates = mutableMapOf<String, Any>(
+                            "paidCents" to upd.newPaidCents,
+                            "outstandingCents" to upd.newOutstandingCents,
+                            "status" to upd.newStatus.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (upd.newStatus == InvoiceStatus.PAID) {
+                            invUpdates["paidAtEpochMs"] = paidStamp
+                        }
+                        tx.update(invRef, invUpdates)
+                    }
+
+                    tx.update(
+                        leaseRef,
+                        mapOf(
+                            "creditBalanceCents" to plan.remainingCreditCents,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+
+                    val payUpdates = mutableMapOf<String, Any>(
+                        "status" to PaymentStatus.VERIFIED.name,
+                        "verifiedByUid" to uid,
+                        "receiptNumber" to receiptNum,
+                        "allocationsSummary" to plan.summaryText.take(600),
+                        "verificationSource" to verificationSource.name,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                )
+                    matchedReceiptId?.trim()?.take(128)?.takeIf { it.isNotBlank() }?.let { recId ->
+                        payUpdates["matchedReceiptId"] = recId
+                    }
+                    if (verificationNotes.isNotBlank()) {
+                        payUpdates["verificationNotes"] = verificationNotes.trim().take(400)
+                    }
+                    tx.update(paymentRef, payUpdates)
+                    paidStamp
+                }.await()
 
-                val payUpdates = mutableMapOf<String, Any>(
-                    "status" to PaymentStatus.VERIFIED.name,
-                    "verifiedByUid" to uid,
-                    "receiptNumber" to receiptNum,
-                    "allocationsSummary" to plan.summaryText.take(600),
-                    "verificationSource" to verificationSource.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                matchedReceiptId?.trim()?.take(128)?.takeIf { it.isNotBlank() }?.let { recId ->
-                    payUpdates["matchedReceiptId"] = recId
-                }
-                if (verificationNotes.isNotBlank()) {
-                    payUpdates["verificationNotes"] = verificationNotes.trim().take(400)
-                }
-                tx.update(paymentRef, payUpdates)
-                paidStamp
-            }.await()
+                db.collection("notifications").document().set(
+                    AppNotification(
+                        recipientUid = payment.tenantUid,
+                        senderUid = uid,
+                        orgId = payment.orgId,
+                        type = NotificationType.PAYMENT.name,
+                        title = "Payment Verified • $receiptNum",
+                        body = "${CurrencyUtils.formatKes(payment.amountCents, true)} verified (${plan.summaryText.take(180)})",
+                        relatedEntityId = payment.id,
+                        read = false
+                    ).toCreateMap()
+                ).await()
 
-            db.collection("notifications").document().set(
-                AppNotification(
-                    recipientUid = payment.tenantUid,
-                    senderUid = uid,
-                    orgId = payment.orgId,
-                    type = NotificationType.PAYMENT.name,
-                    title = "Payment Verified • $receiptNum",
-                    body = "${CurrencyUtils.formatKes(payment.amountCents, true)} verified (${plan.summaryText.take(180)})",
-                    relatedEntityId = payment.id,
-                    read = false
-                ).toCreateMap()
-            ).await()
-
-            db.collection("audit_logs").document().set(
-                AuditLog(
-                    orgId = payment.orgId,
-                    actorUid = uid,
-                    actorName = actorName,
-                    action = "VERIFY_PAYMENT",
-                    entityType = "Payment",
-                    entityId = payment.id,
-                    details = "Verified ${payment.referenceCode} (${CurrencyUtils.formatKes(payment.amountCents, true)}) -> $receiptNum"
-                ).toCreateMap()
-            ).await()
-
-            val settledPayment = payment.copy(
-                receiptNumber = receiptNum,
-                status = PaymentStatus.VERIFIED.name
-            )
-            for (upd in plan.updates) {
-                if (upd.newStatus == InvoiceStatus.PAID) {
-                    val baseInvoice = leaseInvoices.firstOrNull { it.id == upd.invoiceId } ?: continue
-                    triggerReceiptGenerationForPaidInvoice(
-                        invoice = baseInvoice.copy(
-                            paidCents = upd.newPaidCents,
-                            outstandingCents = 0L,
-                            status = InvoiceStatus.PAID.name,
-                            paidAtEpochMs = paidAtNow
-                        ),
-                        payment = settledPayment,
-                        receiptNumberOverride = receiptNum,
+                db.collection("audit_logs").document().set(
+                    AuditLog(
+                        orgId = payment.orgId,
+                        actorUid = uid,
                         actorName = actorName,
-                        nowMs = paidAtNow
-                    )
-                }
-            }
+                        action = "VERIFY_PAYMENT",
+                        entityType = "Payment",
+                        entityId = payment.id,
+                        details = "Verified ${payment.referenceCode} (${CurrencyUtils.formatKes(payment.amountCents, true)}) -> $receiptNum"
+                    ).toCreateMap()
+                ).await()
 
-            Result.success(receiptNum)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, paymentPath)
-            Result.failure(e)
+                val settledPayment = payment.copy(
+                    receiptNumber = receiptNum,
+                    status = PaymentStatus.VERIFIED.name
+                )
+                for (upd in plan.updates) {
+                    if (upd.newStatus == InvoiceStatus.PAID) {
+                        val baseInvoice = leaseInvoices.firstOrNull { it.id == upd.invoiceId } ?: continue
+                        triggerReceiptGenerationForPaidInvoice(
+                            invoice = baseInvoice.copy(
+                                paidCents = upd.newPaidCents,
+                                outstandingCents = 0L,
+                                status = InvoiceStatus.PAID.name,
+                                paidAtEpochMs = paidAtNow
+                            ),
+                            payment = settledPayment,
+                            receiptNumberOverride = receiptNum,
+                            actorName = actorName,
+                            nowMs = paidAtNow
+                        )
+                    }
+                }
+
+                Result.success(receiptNum)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, paymentPath)
+                Result.failure(e)
+            }
         }
     }
 

@@ -5,6 +5,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.data.security.AppLog
 import com.example.domain.model.FcmDeviceToken
 import com.example.domain.model.UserProfile
@@ -33,22 +34,27 @@ class FcmTokenRepository(
         if (!user.isEmailVerified) {
             return Result.failure(IllegalStateException("Email verification required before registering FCM token."))
         }
-        return try {
-            val token = FirebaseMessaging.getInstance().token.await().trim()
-            require(token.length >= 10) { "Received invalid FCM token." }
-            upsertToken(
-                uid = user.uid,
-                token = token,
-                notifyMaintenance = profile.notifyMaintenance,
-                notifyRentDue = profile.notifyRentDue,
-                activeRole = profile.activeRole
-            ).getOrThrow()
-            Result.success(token)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.w(TAG, "FCM token sync skipped/failed", e)
-            Result.failure(e)
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fcm_token_sync",
+            attributes = mapOf("role" to profile.activeRole)
+        ) {
+            try {
+                val token = FirebaseMessaging.getInstance().token.await().trim()
+                require(token.length >= 10) { "Received invalid FCM token." }
+                upsertToken(
+                    uid = user.uid,
+                    token = token,
+                    notifyMaintenance = profile.notifyMaintenance,
+                    notifyRentDue = profile.notifyRentDue,
+                    activeRole = profile.activeRole
+                ).getOrThrow()
+                Result.success(token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w(TAG, "FCM token sync skipped/failed", e)
+                Result.failure(e)
+            }
         }
     }
 

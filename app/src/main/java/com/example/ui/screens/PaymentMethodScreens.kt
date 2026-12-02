@@ -387,7 +387,7 @@ fun PaymentMethodSelectionScreen(
                             .fillMaxWidth()
                             .testTag("payment_channel_filters")
                     ) {
-                        items(ChannelFilter.entries) { filter ->
+                        items(ChannelFilter.entries, key = { it.name }) { filter ->
                             val count = if (filter.type == null) {
                                 allMethods.size
                             } else {

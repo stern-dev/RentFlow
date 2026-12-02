@@ -1,6 +1,8 @@
 package com.example.data.ai
 
 import android.graphics.Bitmap
+import android.os.SystemClock
+import com.example.data.performance.PerformanceMonitor
 import com.example.data.security.AppLog
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.PortfolioSummary
@@ -214,21 +216,26 @@ class AiAssistantRepository {
             Provide the most accurate priority, category, a short polite tenantReply (1-2 sentences), and a practical technicianNote (1-2 sentences).
         """.trimIndent()
 
-        return try {
-            val response = withTimeout(AI_TIMEOUT_MS) {
-                triageModel.generateContent(prompt)
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_ai_maintenance_triage",
+            attributes = mapOf("model" to "gemini-3.8-flash")
+        ) {
+            try {
+                val response = withTimeout(AI_TIMEOUT_MS) {
+                    triageModel.generateContent(prompt)
+                }
+                val jsonText = response.text
+                    ?: return@traceResultOperation Result.failure(IllegalStateException("AI returned an empty triage response."))
+                Result.success(parseMaintenanceTriageJson(jsonText))
+            } catch (e: TimeoutCancellationException) {
+                AppLog.e(TAG, "Maintenance triage timed out", e)
+                Result.failure(IllegalStateException("AI triage timed out after 60 seconds. Please try again.", e))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Maintenance triage failed", e)
+                Result.failure(IllegalStateException(e.localizedMessage ?: "AI triage failed.", e))
             }
-            val jsonText = response.text
-                ?: return Result.failure(IllegalStateException("AI returned an empty triage response."))
-            Result.success(parseMaintenanceTriageJson(jsonText))
-        } catch (e: TimeoutCancellationException) {
-            AppLog.e(TAG, "Maintenance triage timed out", e)
-            Result.failure(IllegalStateException("AI triage timed out after 60 seconds. Please try again.", e))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.e(TAG, "Maintenance triage failed", e)
-            Result.failure(IllegalStateException(e.localizedMessage ?: "AI triage failed.", e))
         }
     }
 
@@ -253,25 +260,32 @@ class AiAssistantRepository {
         """.trimIndent()
 
         return try {
-            val response = withTimeout(AI_TIMEOUT_MS) {
-                documentOcrModel.generateContent(
-                    content {
-                        image(scaledBitmap)
-                        text(prompt)
+            PerformanceMonitor.traceResultOperation(
+                traceName = "net_ai_document_ocr",
+                attributes = mapOf("model" to "gemini-3.8-flash")
+            ) {
+                try {
+                    val response = withTimeout(AI_TIMEOUT_MS) {
+                        documentOcrModel.generateContent(
+                            content {
+                                image(scaledBitmap)
+                                text(prompt)
+                            }
+                        )
                     }
-                )
+                    val jsonText = response.text
+                        ?: return@traceResultOperation Result.failure(IllegalStateException("AI returned an empty document extraction response."))
+                    Result.success(parseDocumentOcrJson(jsonText, hintType))
+                } catch (e: TimeoutCancellationException) {
+                    AppLog.e(TAG, "Document OCR timed out", e)
+                    Result.failure(IllegalStateException("Document extraction timed out after 60 seconds. Please try again.", e))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "Document OCR failed", e)
+                    Result.failure(IllegalStateException(e.localizedMessage ?: "Smart extraction failed.", e))
+                }
             }
-            val jsonText = response.text
-                ?: return Result.failure(IllegalStateException("AI returned an empty document extraction response."))
-            Result.success(parseDocumentOcrJson(jsonText, hintType))
-        } catch (e: TimeoutCancellationException) {
-            AppLog.e(TAG, "Document OCR timed out", e)
-            Result.failure(IllegalStateException("Document extraction timed out after 60 seconds. Please try again.", e))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.e(TAG, "Document OCR failed", e)
-            Result.failure(IllegalStateException(e.localizedMessage ?: "Smart extraction failed.", e))
         } finally {
             if (scaledBitmap !== bitmap) {
                 scaledBitmap.recycle()
@@ -285,12 +299,25 @@ class AiAssistantRepository {
         fallbackError: String
     ): Flow<AiTaskState> = flow {
         emit(AiTaskState.Loading)
+        val trace = PerformanceMonitor.startTrace(
+            name = "net_ai_stream_prompt",
+            attributes = mapOf("model" to "gemini-3.8-flash")
+        )
+        val startedMs = SystemClock.elapsedRealtime()
+        var status = "empty"
+        var chunkCount = 0L
+        var firstTokenRecorded = false
         val accumulated = StringBuilder()
         try {
             withTimeout(AI_TIMEOUT_MS) {
                 defaultModel.generateContentStream(prompt).collect { chunk ->
                     val piece = chunk.text.orEmpty()
                     if (piece.isNotEmpty()) {
+                        if (!firstTokenRecorded) {
+                            firstTokenRecorded = true
+                            trace.putMetric("ttft_ms", (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L))
+                        }
+                        chunkCount++
                         accumulated.append(piece)
                         emit(AiTaskState.Streaming(accumulated.toString()))
                     }
@@ -298,18 +325,27 @@ class AiAssistantRepository {
             }
             val finalOutput = accumulated.toString().trim()
             if (finalOutput.isNotEmpty()) {
+                status = "success"
                 emit(AiTaskState.Success(finalOutput))
             } else {
+                status = "empty"
                 emit(AiTaskState.Error("Gemini returned an empty response. Please try again."))
             }
         } catch (e: TimeoutCancellationException) {
+            status = "timeout"
             AppLog.e(TAG, "AI streaming timed out", e)
             emit(AiTaskState.Error(timeoutMessage))
         } catch (e: CancellationException) {
+            status = "cancelled"
             throw e
         } catch (e: Exception) {
+            status = "error"
             AppLog.e(TAG, "AI streaming failed", e)
             emit(AiTaskState.Error(e.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackError))
+        } finally {
+            trace.putAttribute("status", status)
+            trace.putMetric("chunk_count", chunkCount)
+            trace.stop()
         }
     }
 

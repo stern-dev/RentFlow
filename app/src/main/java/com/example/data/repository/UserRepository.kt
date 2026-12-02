@@ -14,6 +14,7 @@ import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.notifications.FcmTokenRepository
 import com.example.data.notifications.RentReminderScheduler
+import com.example.data.performance.PerformanceMonitor
 import com.example.data.security.AppLog
 import com.example.data.security.LocalCacheCleanupHelper
 import com.example.domain.model.UserProfile
@@ -237,9 +238,11 @@ class UserRepository(
     suspend fun attemptAutoSignIn(context: Context): Boolean {
         if (auth.currentUser != null) return true
         val clientId = resolveWebClientId(context) ?: return false
-        return when (val cred = credentialGateway.getAutoSignInCredential(context, clientId)) {
-            is GoogleCredentialResult.Token -> signInWithGoogleIdToken(cred.idToken).isSuccess
-            else -> false
+        return PerformanceMonitor.traceOperation("net_auth_silent_google") {
+            when (val cred = credentialGateway.getAutoSignInCredential(context, clientId)) {
+                is GoogleCredentialResult.Token -> signInWithGoogleIdToken(cred.idToken).isSuccess
+                else -> false
+            }
         }
     }
 
@@ -249,17 +252,41 @@ class UserRepository(
         val activity = context as? Activity
             ?: return AuthSignInResult.Error("Interactive sign-in requires an Activity context")
 
-        return when (val cred = credentialGateway.getInteractiveSignInCredential(activity, clientId)) {
-            is GoogleCredentialResult.Token -> {
-                signInWithGoogleIdToken(cred.idToken).fold(
-                    onSuccess = { AuthSignInResult.Success },
-                    onFailure = { AuthSignInResult.Error(mapAuthException(it)) }
-                )
+        val trace = PerformanceMonitor.startTrace("net_auth_google_signin")
+        var status = "error"
+        return try {
+            when (val cred = credentialGateway.getInteractiveSignInCredential(activity, clientId)) {
+                is GoogleCredentialResult.Token -> {
+                    signInWithGoogleIdToken(cred.idToken).fold(
+                        onSuccess = {
+                            status = "success"
+                            AuthSignInResult.Success
+                        },
+                        onFailure = {
+                            status = "failure"
+                            AuthSignInResult.Error(mapAuthException(it))
+                        }
+                    )
+                }
+                is GoogleCredentialResult.Cancelled -> {
+                    status = "cancelled"
+                    AuthSignInResult.Cancelled
+                }
+                is GoogleCredentialResult.NoCredential -> {
+                    status = "no_credential"
+                    AuthSignInResult.Error("No Google account available on this device. Please add a Google account or use Email & Password.")
+                }
+                is GoogleCredentialResult.Error -> {
+                    status = "failure"
+                    AuthSignInResult.Error(cred.message)
+                }
             }
-            is GoogleCredentialResult.Cancelled -> AuthSignInResult.Cancelled
-            is GoogleCredentialResult.NoCredential ->
-                AuthSignInResult.Error("No Google account available on this device. Please add a Google account or use Email & Password.")
-            is GoogleCredentialResult.Error -> AuthSignInResult.Error(cred.message)
+        } catch (e: CancellationException) {
+            status = "cancelled"
+            throw e
+        } finally {
+            trace.putAttribute("status", status)
+            trace.stop()
         }
     }
 
@@ -287,19 +314,31 @@ class UserRepository(
         if (password.isBlank()) {
             return AuthSignInResult.Error("Please enter your password.")
         }
+        val trace = PerformanceMonitor.startTrace("net_auth_email_signin")
+        var status = "failure"
         return try {
             val res = auth.signInWithEmailAndPassword(cleanEmail, password).await()
             val user = res.user
-                ?: return AuthSignInResult.Error("Sign-in did not return an authenticated user.")
-            if (!user.isEmailVerified) {
-                runCatching { user.reload().await() }
+            if (user == null) {
+                status = "failure"
+                AuthSignInResult.Error("Sign-in did not return an authenticated user.")
+            } else {
+                if (!user.isEmailVerified) {
+                    runCatching { user.reload().await() }
+                }
+                status = "success"
+                AuthSignInResult.Success
             }
-            AuthSignInResult.Success
         } catch (e: CancellationException) {
+            status = "cancelled"
             throw e
         } catch (e: Exception) {
+            status = "error"
             AppLog.w(TAG, "Email/password sign-in failed", e)
             AuthSignInResult.Error(mapAuthException(e))
+        } finally {
+            trace.putAttribute("status", status)
+            trace.stop()
         }
     }
 
@@ -315,27 +354,39 @@ class UserRepository(
         if (!isStrongPassword(password)) {
             return AuthSignInResult.Error("Password must be at least 8 characters and include both letters and numbers.")
         }
+        val trace = PerformanceMonitor.startTrace("net_auth_email_register")
+        var status = "failure"
         return try {
             val result = auth.createUserWithEmailAndPassword(cleanEmail, password).await()
             val user = result.user
-                ?: return AuthSignInResult.Error("Account creation failed to return a user.")
-            runCatching {
-                val profileUpdate = UserProfileChangeRequest.Builder()
-                    .setDisplayName(cleanName.take(100))
-                    .build()
-                user.updateProfile(profileUpdate).await()
+            if (user == null) {
+                status = "failure"
+                AuthSignInResult.Error("Account creation failed to return a user.")
+            } else {
+                runCatching {
+                    val profileUpdate = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName.take(100))
+                        .build()
+                    user.updateProfile(profileUpdate).await()
+                }
+                runCatching {
+                    user.sendEmailVerification().await()
+                }.onFailure { err ->
+                    AppLog.w(TAG, "Failed to dispatch initial verification email", err)
+                }
+                status = "success"
+                AuthSignInResult.Success
             }
-            runCatching {
-                user.sendEmailVerification().await()
-            }.onFailure { err ->
-                AppLog.w(TAG, "Failed to dispatch initial verification email", err)
-            }
-            AuthSignInResult.Success
         } catch (e: CancellationException) {
+            status = "cancelled"
             throw e
         } catch (e: Exception) {
+            status = "error"
             AppLog.w(TAG, "Email/password registration failed", e)
             AuthSignInResult.Error(mapAuthException(e))
+        } finally {
+            trace.putAttribute("status", status)
+            trace.stop()
         }
     }
 

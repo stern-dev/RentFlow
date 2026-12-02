@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.guardFirestoreReads
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.domain.model.Announcement
 import com.example.domain.model.AppNotification
 import com.example.domain.model.ChatMessage
@@ -180,102 +181,110 @@ class OperationsRepository(
         submitterName: String = ""
     ): Result<String> {
         val docRef = db.collection("maintenance_requests").document()
-        return try {
-            val uid = requireUserId()
-            val cleanUnitId = unitId.trim()
-            require(cleanUnitId.isNotBlank()) { "Select a linked rental unit before submitting." }
-            val cleanTitle = title.trim()
-            val cleanDesc = description.trim()
-            require(cleanTitle.length in 2..140) { "Title must be 2–140 characters" }
-            require(cleanDesc.length in 2..1000) { "Description must be 2–1000 characters" }
-            val validatedImages = MaintenancePhotoProcessor.validateImageRefsPayload(imageRefs).getOrThrow()
-
-            val unitSnap = db.collection("units").document(cleanUnitId).get().await()
-            if (!unitSnap.exists()) {
-                return Result.failure(
-                    IllegalStateException("Linked Firestore rental unit ($cleanUnitId) was not found.")
-                )
-            }
-            val unit = unitSnap.toObject(RentalUnit::class.java)
-                ?: return Result.failure(IllegalStateException("Unable to read rental unit metadata."))
-            val resolvedUnitId = unit.id.ifBlank { cleanUnitId }
-
-            val isAuthorizedManager = uid in unit.authorizedUids
-            val isLinkedTenant = (lease != null && lease.unitId == resolvedUnitId && lease.tenantUid == uid) ||
-                unit.currentTenantUid == uid
-            require(isAuthorizedManager || isLinkedTenant) {
-                "You do not have permission to log maintenance for Unit ${unit.unitNumber}."
-            }
-
-            val resolvedTenantUid: String
-            val resolvedTenantName: String
-            if (isLinkedTenant && !isAuthorizedManager) {
-                resolvedTenantUid = uid
-                resolvedTenantName = lease?.tenantName?.takeIf { it.isNotBlank() }
-                    ?: submitterName.trim().ifBlank { "Tenant" }.take(100)
-            } else if (!unit.currentTenantUid.isNullOrBlank()) {
-                resolvedTenantUid = unit.currentTenantUid!!
-                resolvedTenantName = lease?.tenantName?.takeIf { it.isNotBlank() }
-                    ?: "Unit ${unit.unitNumber} Tenant".take(100)
-            } else {
-                resolvedTenantUid = uid
-                resolvedTenantName = "${submitterName.trim().ifBlank { "Management" }} (Unit Check)".take(100)
-            }
-
-            val req = MaintenanceRequest(
-                orgId = unit.orgId,
-                propertyId = unit.propertyId,
-                propertyName = unit.propertyName,
-                unitId = resolvedUnitId,
-                unitNumber = unit.unitNumber,
-                ownerUid = unit.ownerUid,
-                managerUids = unit.managerUids,
-                authorizedUids = unit.authorizedUids,
-                tenantUid = resolvedTenantUid,
-                tenantName = resolvedTenantName,
-                title = cleanTitle,
-                description = cleanDesc,
-                category = category.name,
-                priority = priority.name,
-                status = MaintenanceStatus.SUBMITTED.name,
-                repairCostCents = 0L,
-                imageRefs = validatedImages
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_submit_maintenance",
+            attributes = mapOf(
+                "category" to category.name,
+                "priority" to priority.name
             )
-            docRef.set(req.toCreateMap()).await()
+        ) {
+            try {
+                val uid = requireUserId()
+                val cleanUnitId = unitId.trim()
+                require(cleanUnitId.isNotBlank()) { "Select a linked rental unit before submitting." }
+                val cleanTitle = title.trim()
+                val cleanDesc = description.trim()
+                require(cleanTitle.length in 2..140) { "Title must be 2–140 characters" }
+                require(cleanDesc.length in 2..1000) { "Description must be 2–1000 characters" }
+                val validatedImages = MaintenancePhotoProcessor.validateImageRefsPayload(imageRefs).getOrThrow()
 
-            val recipientUids = if (uid == unit.ownerUid && resolvedTenantUid != uid) {
-                listOf(resolvedTenantUid)
-            } else {
-                unit.authorizedUids.filter { it.isNotBlank() && it != uid }.distinct().take(10)
-            }
-            if (recipientUids.isNotEmpty()) {
-                val notifTitle = "New Maintenance Ticket (${priority.label})".take(140)
-                val notifBody = "${unit.propertyName} • Unit ${unit.unitNumber}: $cleanTitle".take(500)
-                val batch = db.batch()
-                recipientUids.forEach { recipientUid ->
-                    val notifRef = db.collection("notifications").document()
-                    batch.set(
-                        notifRef,
-                        AppNotification(
-                            recipientUid = recipientUid,
-                            senderUid = uid,
-                            orgId = unit.orgId,
-                            type = NotificationType.MAINTENANCE.name,
-                            title = notifTitle,
-                            body = notifBody,
-                            relatedEntityId = docRef.id,
-                            read = false
-                        ).toCreateMap()
+                val unitSnap = db.collection("units").document(cleanUnitId).get().await()
+                if (!unitSnap.exists()) {
+                    return@traceResultOperation Result.failure(
+                        IllegalStateException("Linked Firestore rental unit ($cleanUnitId) was not found.")
                     )
                 }
-                batch.commit().await()
+                val unit = unitSnap.toObject(RentalUnit::class.java)
+                    ?: return@traceResultOperation Result.failure(IllegalStateException("Unable to read rental unit metadata."))
+                val resolvedUnitId = unit.id.ifBlank { cleanUnitId }
+
+                val isAuthorizedManager = uid in unit.authorizedUids
+                val isLinkedTenant = (lease != null && lease.unitId == resolvedUnitId && lease.tenantUid == uid) ||
+                    unit.currentTenantUid == uid
+                require(isAuthorizedManager || isLinkedTenant) {
+                    "You do not have permission to log maintenance for Unit ${unit.unitNumber}."
+                }
+
+                val resolvedTenantUid: String
+                val resolvedTenantName: String
+                if (isLinkedTenant && !isAuthorizedManager) {
+                    resolvedTenantUid = uid
+                    resolvedTenantName = lease?.tenantName?.takeIf { it.isNotBlank() }
+                        ?: submitterName.trim().ifBlank { "Tenant" }.take(100)
+                } else if (!unit.currentTenantUid.isNullOrBlank()) {
+                    resolvedTenantUid = unit.currentTenantUid!!
+                    resolvedTenantName = lease?.tenantName?.takeIf { it.isNotBlank() }
+                        ?: "Unit ${unit.unitNumber} Tenant".take(100)
+                } else {
+                    resolvedTenantUid = uid
+                    resolvedTenantName = "${submitterName.trim().ifBlank { "Management" }} (Unit Check)".take(100)
+                }
+
+                val req = MaintenanceRequest(
+                    orgId = unit.orgId,
+                    propertyId = unit.propertyId,
+                    propertyName = unit.propertyName,
+                    unitId = resolvedUnitId,
+                    unitNumber = unit.unitNumber,
+                    ownerUid = unit.ownerUid,
+                    managerUids = unit.managerUids,
+                    authorizedUids = unit.authorizedUids,
+                    tenantUid = resolvedTenantUid,
+                    tenantName = resolvedTenantName,
+                    title = cleanTitle,
+                    description = cleanDesc,
+                    category = category.name,
+                    priority = priority.name,
+                    status = MaintenanceStatus.SUBMITTED.name,
+                    repairCostCents = 0L,
+                    imageRefs = validatedImages
+                )
+                docRef.set(req.toCreateMap()).await()
+
+                val recipientUids = if (uid == unit.ownerUid && resolvedTenantUid != uid) {
+                    listOf(resolvedTenantUid)
+                } else {
+                    unit.authorizedUids.filter { it.isNotBlank() && it != uid }.distinct().take(10)
+                }
+                if (recipientUids.isNotEmpty()) {
+                    val notifTitle = "New Maintenance Ticket (${priority.label})".take(140)
+                    val notifBody = "${unit.propertyName} • Unit ${unit.unitNumber}: $cleanTitle".take(500)
+                    val batch = db.batch()
+                    recipientUids.forEach { recipientUid ->
+                        val notifRef = db.collection("notifications").document()
+                        batch.set(
+                            notifRef,
+                            AppNotification(
+                                recipientUid = recipientUid,
+                                senderUid = uid,
+                                orgId = unit.orgId,
+                                type = NotificationType.MAINTENANCE.name,
+                                title = notifTitle,
+                                body = notifBody,
+                                relatedEntityId = docRef.id,
+                                read = false
+                            ).toCreateMap()
+                        )
+                    }
+                    batch.commit().await()
+                }
+                Result.success(docRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                Result.failure(e)
             }
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
         }
     }
 
@@ -369,92 +378,97 @@ class OperationsRepository(
         recordAsExpense: Boolean
     ): Result<Unit> {
         val path = "maintenance_requests/${request.id}"
-        return try {
-            val uid = requireUserId()
-            val updates = mutableMapOf<String, Any>(
-                "status" to newStatus.name,
-                "repairCostCents" to repairCostCents.coerceAtLeast(0L),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (updateNote.isNotBlank()) updates["latestUpdateNote"] = updateNote.trim().take(500)
-            if (!assignedStaffUid.isNullOrBlank()) updates["assignedStaffUid"] = assignedStaffUid.trim()
-            if (!assignedStaffName.isNullOrBlank()) updates["assignedStaffName"] = assignedStaffName.trim()
-
-            db.collection("maintenance_requests").document(request.id).update(updates).await()
-
-            if (recordAsExpense && repairCostCents > 0L) {
-                val exp = Expense(
-                    orgId = request.orgId,
-                    propertyId = request.propertyId,
-                    propertyName = request.propertyName,
-                    unitId = request.unitId,
-                    ownerUid = request.ownerUid,
-                    managerUids = request.managerUids,
-                    authorizedUids = request.authorizedUids,
-                    category = ExpenseCategory.REPAIRS.name,
-                    title = "Repair: ${request.title.take(100)}",
-                    description = updateNote.ifBlank { request.description }.take(600),
-                    amountCents = repairCostCents,
-                    expenseDateEpochMs = System.currentTimeMillis(),
-                    recordedByUid = uid
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_update_maintenance",
+            attributes = mapOf("ticket_status" to newStatus.name)
+        ) {
+            try {
+                val uid = requireUserId()
+                val updates = mutableMapOf<String, Any>(
+                    "status" to newStatus.name,
+                    "repairCostCents" to repairCostCents.coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
-                db.collection("expenses").document().set(exp.toCreateMap()).await()
-            }
+                if (updateNote.isNotBlank()) updates["latestUpdateNote"] = updateNote.trim().take(500)
+                if (!assignedStaffUid.isNullOrBlank()) updates["assignedStaffUid"] = assignedStaffUid.trim()
+                if (!assignedStaffName.isNullOrBlank()) updates["assignedStaffName"] = assignedStaffName.trim()
 
-            val batch = db.batch()
-            var hasNotifs = false
+                db.collection("maintenance_requests").document(request.id).update(updates).await()
 
-            if (request.tenantUid.isNotBlank() && uid != request.tenantUid) {
-                val noteSuffix = if (updateNote.isNotBlank()) " — ${updateNote.trim()}" else ""
-                val tenantTitle = "Maintenance Status: ${newStatus.label}".take(140)
-                val tenantBody = "${request.propertyName} • Unit ${request.unitNumber} (${request.title}) is now ${newStatus.label}$noteSuffix".take(500)
-                batch.set(
-                    db.collection("notifications").document(),
-                    AppNotification(
-                        recipientUid = request.tenantUid,
-                        senderUid = uid,
+                if (recordAsExpense && repairCostCents > 0L) {
+                    val exp = Expense(
                         orgId = request.orgId,
-                        type = NotificationType.MAINTENANCE.name,
-                        title = tenantTitle,
-                        body = tenantBody,
-                        relatedEntityId = request.id,
-                        read = false
-                    ).toCreateMap()
-                )
-                hasNotifs = true
-            }
+                        propertyId = request.propertyId,
+                        propertyName = request.propertyName,
+                        unitId = request.unitId,
+                        ownerUid = request.ownerUid,
+                        managerUids = request.managerUids,
+                        authorizedUids = request.authorizedUids,
+                        category = ExpenseCategory.REPAIRS.name,
+                        title = "Repair: ${request.title.take(100)}",
+                        description = updateNote.ifBlank { request.description }.take(600),
+                        amountCents = repairCostCents,
+                        expenseDateEpochMs = System.currentTimeMillis(),
+                        recordedByUid = uid
+                    )
+                    db.collection("expenses").document().set(exp.toCreateMap()).await()
+                }
 
-            val newStaffUid = assignedStaffUid?.trim()?.takeIf { it.isNotBlank() }
-            if (newStaffUid != null &&
-                newStaffUid != uid &&
-                newStaffUid != request.tenantUid &&
-                newStaffUid != request.assignedStaffUid
-            ) {
-                batch.set(
-                    db.collection("notifications").document(),
-                    AppNotification(
-                        recipientUid = newStaffUid,
-                        senderUid = uid,
-                        orgId = request.orgId,
-                        type = NotificationType.MAINTENANCE.name,
-                        title = "New Maintenance Assignment".take(140),
-                        body = "${request.propertyName} • Unit ${request.unitNumber}: ${request.title} (${newStatus.label})".take(500),
-                        relatedEntityId = request.id,
-                        read = false
-                    ).toCreateMap()
-                )
-                hasNotifs = true
-            }
+                val batch = db.batch()
+                var hasNotifs = false
 
-            if (hasNotifs) {
-                batch.commit().await()
+                if (request.tenantUid.isNotBlank() && uid != request.tenantUid) {
+                    val noteSuffix = if (updateNote.isNotBlank()) " — ${updateNote.trim()}" else ""
+                    val tenantTitle = "Maintenance Status: ${newStatus.label}".take(140)
+                    val tenantBody = "${request.propertyName} • Unit ${request.unitNumber} (${request.title}) is now ${newStatus.label}$noteSuffix".take(500)
+                    batch.set(
+                        db.collection("notifications").document(),
+                        AppNotification(
+                            recipientUid = request.tenantUid,
+                            senderUid = uid,
+                            orgId = request.orgId,
+                            type = NotificationType.MAINTENANCE.name,
+                            title = tenantTitle,
+                            body = tenantBody,
+                            relatedEntityId = request.id,
+                            read = false
+                        ).toCreateMap()
+                    )
+                    hasNotifs = true
+                }
+
+                val newStaffUid = assignedStaffUid?.trim()?.takeIf { it.isNotBlank() }
+                if (newStaffUid != null &&
+                    newStaffUid != uid &&
+                    newStaffUid != request.tenantUid &&
+                    newStaffUid != request.assignedStaffUid
+                ) {
+                    batch.set(
+                        db.collection("notifications").document(),
+                        AppNotification(
+                            recipientUid = newStaffUid,
+                            senderUid = uid,
+                            orgId = request.orgId,
+                            type = NotificationType.MAINTENANCE.name,
+                            title = "New Maintenance Assignment".take(140),
+                            body = "${request.propertyName} • Unit ${request.unitNumber}: ${request.title} (${newStatus.label})".take(500),
+                            relatedEntityId = request.id,
+                            read = false
+                        ).toCreateMap()
+                    )
+                    hasNotifs = true
+                }
+
+                if (hasNotifs) {
+                    batch.commit().await()
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                Result.failure(e)
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
         }
     }
 
@@ -523,33 +537,35 @@ class OperationsRepository(
         senderName: String
     ): Result<Unit> {
         val path = "conversations/${conversation.id}/messages"
-        return try {
-            val uid = requireUserId()
-            require(body.trim().isNotBlank()) { "Message cannot be empty" }
-            val msg = ChatMessage(
-                convId = conversation.id,
-                participantUids = conversation.participantUids,
-                senderUid = uid,
-                senderName = senderName,
-                body = body.trim().take(1500),
-                readByUids = listOf(uid)
-            )
-            db.collection("conversations").document(conversation.id)
-                .collection("messages").document().set(msg.toCreateMap()).await()
-
-            db.collection("conversations").document(conversation.id).update(
-                mapOf(
-                    "lastMessagePreview" to body.trim().take(300),
-                    "lastSenderUid" to uid,
-                    "updatedAt" to FieldValue.serverTimestamp()
+        return PerformanceMonitor.traceResultOperation("net_fs_send_message") {
+            try {
+                val uid = requireUserId()
+                require(body.trim().isNotBlank()) { "Message cannot be empty" }
+                val msg = ChatMessage(
+                    convId = conversation.id,
+                    participantUids = conversation.participantUids,
+                    senderUid = uid,
+                    senderName = senderName,
+                    body = body.trim().take(1500),
+                    readByUids = listOf(uid)
                 )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+                db.collection("conversations").document(conversation.id)
+                    .collection("messages").document().set(msg.toCreateMap()).await()
+
+                db.collection("conversations").document(conversation.id).update(
+                    mapOf(
+                        "lastMessagePreview" to body.trim().take(300),
+                        "lastSenderUid" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -561,43 +577,45 @@ class OperationsRepository(
         authorName: String
     ): Result<String> {
         val docRef = db.collection("announcements").document()
-        return try {
-            val uid = requireUserId()
-            val targets = targetTenantUids.distinct().take(50)
-            val ann = Announcement(
-                orgId = property.orgId,
-                propertyId = property.id,
-                propertyName = property.name,
-                ownerUid = property.ownerUid,
-                authorizedUids = property.authorizedUids,
-                targetUids = targets,
-                title = title.trim().take(140),
-                body = body.trim().take(1500),
-                authorUid = uid,
-                authorName = authorName
-            )
-            docRef.set(ann.toCreateMap()).await()
+        return PerformanceMonitor.traceResultOperation("net_fs_publish_announcement") {
+            try {
+                val uid = requireUserId()
+                val targets = targetTenantUids.distinct().take(50)
+                val ann = Announcement(
+                    orgId = property.orgId,
+                    propertyId = property.id,
+                    propertyName = property.name,
+                    ownerUid = property.ownerUid,
+                    authorizedUids = property.authorizedUids,
+                    targetUids = targets,
+                    title = title.trim().take(140),
+                    body = body.trim().take(1500),
+                    authorUid = uid,
+                    authorName = authorName
+                )
+                docRef.set(ann.toCreateMap()).await()
 
-            targets.filter { it != uid }.forEach { tenantUid ->
-                db.collection("notifications").document().set(
-                    AppNotification(
-                        recipientUid = tenantUid,
-                        senderUid = uid,
-                        orgId = property.orgId,
-                        type = NotificationType.ANNOUNCEMENT.name,
-                        title = "${property.name}: ${title.trim().take(80)}",
-                        body = body.trim().take(200),
-                        relatedEntityId = docRef.id,
-                        read = false
-                    ).toCreateMap()
-                ).await()
+                targets.filter { it != uid }.forEach { tenantUid ->
+                    db.collection("notifications").document().set(
+                        AppNotification(
+                            recipientUid = tenantUid,
+                            senderUid = uid,
+                            orgId = property.orgId,
+                            type = NotificationType.ANNOUNCEMENT.name,
+                            title = "${property.name}: ${title.trim().take(80)}",
+                            body = body.trim().take(200),
+                            relatedEntityId = docRef.id,
+                            read = false
+                        ).toCreateMap()
+                    ).await()
+                }
+                Result.success(docRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                Result.failure(e)
             }
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
         }
     }
 

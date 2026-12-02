@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.guardFirestoreReads
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.performance.PerformanceMonitor
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.KenyanPaymentValidator
 import com.example.domain.model.PaymentChannelType
@@ -120,72 +121,80 @@ class PaymentMethodRepository(
         val path = targetRef.path
         val isCreate = existingMethodId.isNullOrBlank()
 
-        return try {
-            val existingDocs = methodsRef.get().await().documents
-            val makeDefault = defaultMethod || (isCreate && existingDocs.isEmpty())
-            val batch = db.batch()
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_save_payment_method",
+            attributes = mapOf(
+                "channel" to channelType.name,
+                "role_scope" to roleScope.name
+            )
+        ) {
+            try {
+                val existingDocs = methodsRef.get().await().documents
+                val makeDefault = defaultMethod || (isCreate && existingDocs.isEmpty())
+                val batch = db.batch()
 
-            if (makeDefault) {
-                existingDocs.forEach { doc ->
-                    if (doc.id != targetRef.id && doc.getBoolean("defaultMethod") == true) {
-                        batch.update(
-                            doc.reference,
-                            mapOf(
-                                "defaultMethod" to false,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                if (makeDefault) {
+                    existingDocs.forEach { doc ->
+                        if (doc.id != targetRef.id && doc.getBoolean("defaultMethod") == true) {
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "defaultMethod" to false,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        )
+                        }
                     }
                 }
-            }
 
-            if (isCreate) {
-                val model = SavedPaymentMethod(
-                    userId = uid,
-                    label = cleanLabel,
-                    channelType = channelType.name,
-                    roleScope = roleScope.name,
-                    paybillNumber = cleanPaybill,
-                    accountReference = cleanAccountRef,
-                    tillNumber = cleanTill,
-                    phoneNumber = cleanPhone,
-                    bankName = cleanBankName,
-                    bankAccountNumber = cleanBankAccount,
-                    defaultMethod = makeDefault,
-                    smsVerified = smsVerified,
-                    smsSampleRef = cleanSmsSampleRef
-                )
-                batch.set(targetRef, model.toCreateMap())
-            } else {
-                val updateMap = mutableMapOf<String, Any>(
-                    "label" to cleanLabel,
-                    "channelType" to channelType.name,
-                    "roleScope" to roleScope.name,
-                    "paybillNumber" to (cleanPaybill ?: FieldValue.delete()),
-                    "accountReference" to (cleanAccountRef ?: FieldValue.delete()),
-                    "tillNumber" to (cleanTill ?: FieldValue.delete()),
-                    "phoneNumber" to (cleanPhone ?: FieldValue.delete()),
-                    "bankName" to (cleanBankName ?: FieldValue.delete()),
-                    "bankAccountNumber" to (cleanBankAccount ?: FieldValue.delete()),
-                    "defaultMethod" to makeDefault,
-                    "smsVerified" to smsVerified,
-                    "smsSampleRef" to (cleanSmsSampleRef ?: FieldValue.delete()),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                batch.update(targetRef, updateMap)
-            }
+                if (isCreate) {
+                    val model = SavedPaymentMethod(
+                        userId = uid,
+                        label = cleanLabel,
+                        channelType = channelType.name,
+                        roleScope = roleScope.name,
+                        paybillNumber = cleanPaybill,
+                        accountReference = cleanAccountRef,
+                        tillNumber = cleanTill,
+                        phoneNumber = cleanPhone,
+                        bankName = cleanBankName,
+                        bankAccountNumber = cleanBankAccount,
+                        defaultMethod = makeDefault,
+                        smsVerified = smsVerified,
+                        smsSampleRef = cleanSmsSampleRef
+                    )
+                    batch.set(targetRef, model.toCreateMap())
+                } else {
+                    val updateMap = mutableMapOf<String, Any>(
+                        "label" to cleanLabel,
+                        "channelType" to channelType.name,
+                        "roleScope" to roleScope.name,
+                        "paybillNumber" to (cleanPaybill ?: FieldValue.delete()),
+                        "accountReference" to (cleanAccountRef ?: FieldValue.delete()),
+                        "tillNumber" to (cleanTill ?: FieldValue.delete()),
+                        "phoneNumber" to (cleanPhone ?: FieldValue.delete()),
+                        "bankName" to (cleanBankName ?: FieldValue.delete()),
+                        "bankAccountNumber" to (cleanBankAccount ?: FieldValue.delete()),
+                        "defaultMethod" to makeDefault,
+                        "smsVerified" to smsVerified,
+                        "smsSampleRef" to (cleanSmsSampleRef ?: FieldValue.delete()),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.update(targetRef, updateMap)
+                }
 
-            batch.commit().await()
-            Result.success(targetRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(
-                e,
-                if (isCreate) OperationType.CREATE else OperationType.UPDATE,
-                path
-            )
-            Result.failure(e)
+                batch.commit().await()
+                Result.success(targetRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(
+                    e,
+                    if (isCreate) OperationType.CREATE else OperationType.UPDATE,
+                    path
+                )
+                Result.failure(e)
+            }
         }
     }
 
