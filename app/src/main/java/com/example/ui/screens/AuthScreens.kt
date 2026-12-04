@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -81,7 +80,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -89,6 +87,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.firebase.AuthManager
 import com.example.data.firebase.AuthSignInResult
@@ -248,8 +247,8 @@ fun AuthScreen(
                     .height(156.dp)
                     .clip(MaterialTheme.shapes.extraLarge)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_auth_hero),
+                AsyncImage(
+                    model = R.drawable.img_auth_hero,
                     contentDescription = "RentFlow modern Kenyan urban properties",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

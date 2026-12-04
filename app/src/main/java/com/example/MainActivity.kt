@@ -1,21 +1,19 @@
 package com.example
 
 import android.content.Intent
-import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -40,6 +38,7 @@ import com.example.ui.theme.RentFlowTheme
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
     private var pendingPushDeepLink by mutableStateOf<PushDeepLink?>(null)
@@ -72,15 +71,26 @@ class MainActivity : FragmentActivity() {
             var lockError by remember { mutableStateOf<String?>(null) }
             var evaluatedColdStartLock by remember { mutableStateOf(false) }
             var wentToBackground by remember { mutableStateOf(false) }
-            val biometricAvailability = remember { BiometricAuthHelper.checkAvailability(this@MainActivity) }
+            var biometricAvailability by remember {
+                mutableStateOf(BiometricAvailability.HARDWARE_UNAVAILABLE)
+            }
+            LaunchedEffect(Unit) {
+                biometricAvailability = withContext(Dispatchers.Default) {
+                    BiometricAuthHelper.checkAvailability(applicationContext)
+                }
+            }
 
             val shouldSecureWindow = isAppLocked ||
                 (securityPrefs.screenPrivacyEnabled && sensitiveScreenController.isSensitiveActive)
-            SideEffect {
-                if (shouldSecureWindow) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            LaunchedEffect(shouldSecureWindow) {
+                val currentlySecure =
+                    (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                if (shouldSecureWindow != currentlySecure) {
+                    if (shouldSecureWindow) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
                 }
             }
 
@@ -121,19 +131,15 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            SideEffect {
-                enableEdgeToEdge(
-                    statusBarStyle = if (darkTheme) {
-                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                    },
-                    navigationBarStyle = if (darkTheme) {
-                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                    }
-                )
+            LaunchedEffect(darkTheme) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                val wantLightBars = !darkTheme
+                if (controller.isAppearanceLightStatusBars != wantLightBars) {
+                    controller.isAppearanceLightStatusBars = wantLightBars
+                }
+                if (controller.isAppearanceLightNavigationBars != wantLightBars) {
+                    controller.isAppearanceLightNavigationBars = wantLightBars
+                }
             }
             RentFlowTheme(darkTheme = darkTheme) {
                 ProvideSensitiveScreenController(sensitiveScreenController) {

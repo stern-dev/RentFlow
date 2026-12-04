@@ -8,7 +8,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,11 +65,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.domain.model.UserRole
 import com.example.ui.components.RentFlowAtmosphereBackdrop
@@ -265,8 +264,8 @@ fun WelcomeOnboardingScreen(
                                         )
                                     )
                             ) {
-                                Image(
-                                    painter = painterResource(id = pillar.drawableResId),
+                                AsyncImage(
+                                    model = pillar.drawableResId,
                                     contentDescription = stringResource(pillar.contentDescResId),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -541,8 +540,8 @@ fun RoleSetupPillarCarousel(
                         .testTag("role_setup_card_${pillar.tagSuffix}")
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        Image(
-                            painter = painterResource(id = pillar.drawableResId),
+                        AsyncImage(
+                            model = pillar.drawableResId,
                             contentDescription = stringResource(pillar.contentDescResId),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

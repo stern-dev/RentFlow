@@ -409,15 +409,21 @@ fun LandlordPortfolioMapView(
                         compassEnabled = true
                     )
                 ) {
+                    val glowDescriptorCache = remember {
+                        mutableMapOf<Pair<Int, Boolean>, BitmapDescriptor>()
+                    }
                     // Always-on soft blue gradient Vacancy Density overlays beneath markers
                     vacancySectors.forEach { sector ->
                         val isSectorSelected = selectedSector?.sectorId == sector.sectorId
+                        val intensityBucket = (sector.intensity.coerceIn(0.25f, 1.0f) * 8f).roundToInt()
                         androidx.compose.runtime.key("density_${sector.sectorId}") {
-                            val glowDescriptor = remember(sector.sectorId, sector.intensity, isSectorSelected) {
-                                createSoftBlueGlowBitmapDescriptor(
-                                    intensity = sector.intensity,
-                                    isSelected = isSectorSelected
-                                )
+                            val glowDescriptor = remember(intensityBucket, isSectorSelected) {
+                                glowDescriptorCache.getOrPut(intensityBucket to isSectorSelected) {
+                                    createSoftBlueGlowBitmapDescriptor(
+                                        intensity = intensityBucket / 8f,
+                                        isSelected = isSectorSelected
+                                    )
+                                }
                             }
                             val sectorBounds = remember(
                                 sector.minLatitude,
@@ -610,7 +616,7 @@ private fun createSoftBlueGlowBitmapDescriptor(
     intensity: Float,
     isSelected: Boolean
 ): BitmapDescriptor {
-    val size = 256
+    val size = 128
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(bitmap)
     val radius = size / 2f
