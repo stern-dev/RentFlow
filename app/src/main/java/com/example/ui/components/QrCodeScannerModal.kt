@@ -94,8 +94,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
-import com.example.domain.finance.ParsedRentQrNotice
-import com.example.domain.finance.RentQrCodeParser
+import com.example.domain.finance.PropertyQrCodeParser
+import com.example.domain.finance.PropertyQrPayload
 import com.example.ui.media.QrBitmapDecoder
 import com.example.ui.theme.BrushedSilver
 import com.example.ui.theme.DarkBg
@@ -113,13 +113,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 
 /**
- * Full-screen edge-to-edge QR code scanner modal supporting live CameraX scanning
- * and zero-permission Android Photo Picker import for M-Pesa URIs and physical rent notices.
+ * Full-screen edge-to-edge ZXing QR code scanner modal supporting live CameraX scanning
+ * and zero-permission Android Photo Picker import for property hubs, maintenance tags,
+ * and M-Pesa Paybill/Till notices.
  */
 @Composable
 fun QrCodeScannerModal(
     onDismiss: () -> Unit,
-    onQrParsed: (ParsedRentQrNotice) -> Unit
+    onPropertyQrParsed: (PropertyQrPayload) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -153,10 +154,10 @@ fun QrCodeScannerModal(
     val scanLock = remember { AtomicBoolean(false) }
 
     fun handleDecodedPayload(rawText: String) {
-        val parsed = RentQrCodeParser.parse(rawText)
+        val parsed = PropertyQrCodeParser.parse(rawText)
         if (parsed != null) {
             scanLock.set(true)
-            onQrParsed(parsed)
+            onPropertyQrParsed(parsed)
         } else {
             scanErrorMessage = context.getString(R.string.qr_scanner_invalid_notice)
         }

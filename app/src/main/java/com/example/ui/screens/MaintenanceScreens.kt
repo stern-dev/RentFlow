@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -96,6 +97,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.domain.finance.CurrencyUtils
+import com.example.domain.finance.MaintenanceScanPrefill
 import com.example.domain.model.Lease
 import com.example.domain.model.MaintenanceCategory
 import com.example.domain.model.MaintenancePriority
@@ -194,6 +196,7 @@ private val TIMELINE_STEPS = listOf(
 fun MaintenanceSubmissionScreenDialog(
     unitTargets: List<MaintenanceUnitTarget>,
     initialUnitId: String? = null,
+    initialScanPrefill: MaintenanceScanPrefill? = null,
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onSubmit: (
@@ -208,20 +211,29 @@ fun MaintenanceSubmissionScreenDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedUnitId by remember(unitTargets, initialUnitId) {
+    val preferredUnitId = initialScanPrefill?.targetUnitId ?: initialUnitId
+    var selectedUnitId by remember(unitTargets, preferredUnitId) {
         mutableStateOf(
-            unitTargets.firstOrNull { it.unitId == initialUnitId }?.unitId
+            unitTargets.firstOrNull { it.unitId == preferredUnitId }?.unitId
                 ?: unitTargets.firstOrNull()?.unitId.orEmpty()
         )
     }
     val selectedTarget = unitTargets.firstOrNull { it.unitId == selectedUnitId } ?: unitTargets.firstOrNull()
 
     var unitDropdownExpanded by remember { mutableStateOf(false) }
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(MaintenanceCategory.PLUMBING) }
+    var title by remember(initialScanPrefill) {
+        mutableStateOf(initialScanPrefill?.titlePrefill.orEmpty())
+    }
+    var description by remember(initialScanPrefill) {
+        mutableStateOf(initialScanPrefill?.areaNotePrefill.orEmpty())
+    }
+    var category by remember(initialScanPrefill) {
+        mutableStateOf(initialScanPrefill?.category ?: MaintenanceCategory.PLUMBING)
+    }
     var categoryExpanded by remember { mutableStateOf(false) }
-    var priority by remember { mutableStateOf(MaintenancePriority.MEDIUM) }
+    var priority by remember(initialScanPrefill) {
+        mutableStateOf(initialScanPrefill?.priority ?: MaintenancePriority.MEDIUM)
+    }
     val attachedImageRefs = remember { mutableStateListOf<String>() }
     var isProcessingPhotos by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -402,6 +414,42 @@ fun MaintenanceSubmissionScreenDialog(
                 ) {
                     if (!validationError.isNullOrBlank()) {
                         ErrorBannerCard(validationError!!)
+                    }
+
+                    if (initialScanPrefill != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("maintenance_qr_prefill_banner")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.QrCode2,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Pre-filled from Property QR",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = initialScanPrefill.qrBadgeLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     // 1. Linked Firestore Rental Unit Card

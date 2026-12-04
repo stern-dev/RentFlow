@@ -13,6 +13,7 @@ import com.example.domain.model.Invoice
 import com.example.domain.model.Payment
 import com.example.domain.model.PaymentReceiptPdf
 import com.example.domain.model.PaymentReceiptStatus
+import com.example.domain.security.TrustSealGenerator
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -39,7 +40,8 @@ data class PaymentReceiptPdfContent(
     val totalDueText: String,
     val totalPaidText: String,
     val lineItems: List<ReceiptLineItem>,
-    val fileName: String
+    val fileName: String,
+    val trustSealDigest: String = ""
 )
 
 object PaymentReceiptPdfGenerator {
@@ -350,6 +352,14 @@ object PaymentReceiptPdfGenerator {
             footerTop + 52f,
             footerPaint
         )
+        if (content.trustSealDigest.isNotBlank()) {
+            canvas.drawText(
+                "Tamper-Evident Trust Seal: ${content.trustSealDigest}",
+                margin,
+                footerTop + 68f,
+                footerPaint
+            )
+        }
 
         doc.finishPage(page)
         val out = ByteArrayOutputStream()
@@ -366,26 +376,20 @@ object PaymentReceiptPdfGenerator {
         receiptNumberOverride: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): PaymentReceiptPdf {
-        val content = buildReceiptContent(
+        val baseContent = buildReceiptContent(
             invoice = invoice,
             payment = payment,
             actorName = generatedByName,
             receiptNumberOverride = receiptNumberOverride,
             nowMs = nowMs
         )
-        val pdfBytes = generatePdfBytes(content)
-        val encoded = Base64.encodeToString(pdfBytes, Base64.NO_WRAP)
-        val dataUri = PaymentReceiptPdf.PDF_DATA_URI_PREFIX + encoded
-        require(dataUri.length <= PaymentReceiptPdf.MAX_PDF_DATA_URI_CHARS) {
-            "Generated receipt PDF exceeds Firestore document size budget."
-        }
         val settledMs = invoice.paidAtEpochMs?.takeIf { it > 0L }
             ?: payment?.paymentDateEpochMs?.takeIf { it > 0L }
             ?: nowMs.coerceAtLeast(1L)
 
-        return PaymentReceiptPdf(
+        val draftReceipt = PaymentReceiptPdf(
             id = invoice.id,
-            receiptNumber = content.receiptNumber,
+            receiptNumber = baseContent.receiptNumber,
             invoiceId = invoice.id,
             invoiceNumber = invoice.invoiceNumber,
             leaseId = invoice.leaseId,
@@ -408,12 +412,26 @@ object PaymentReceiptPdfGenerator {
             paidAtEpochMs = settledMs,
             generatedAtEpochMs = nowMs.coerceAtLeast(1L),
             generatedByUid = generatedByUid.trim(),
-            generatedByName = content.issuedByName,
-            fileName = content.fileName,
+            generatedByName = baseContent.issuedByName,
+            fileName = baseContent.fileName,
             mimeType = "application/pdf",
+            fileSizeBytes = 1L,
+            pdfDataUri = "",
+            status = PaymentReceiptStatus.ISSUED.name
+        )
+        val sealDigest = TrustSealGenerator.computeReceiptSeal(draftReceipt)
+        val content = baseContent.copy(trustSealDigest = sealDigest)
+        val pdfBytes = generatePdfBytes(content)
+        val encoded = Base64.encodeToString(pdfBytes, Base64.NO_WRAP)
+        val dataUri = PaymentReceiptPdf.PDF_DATA_URI_PREFIX + encoded
+        require(dataUri.length <= PaymentReceiptPdf.MAX_PDF_DATA_URI_CHARS) {
+            "Generated receipt PDF exceeds Firestore document size budget."
+        }
+
+        return draftReceipt.copy(
             fileSizeBytes = pdfBytes.size.toLong(),
             pdfDataUri = dataUri,
-            status = PaymentReceiptStatus.ISSUED.name
+            trustSealDigest = sealDigest
         )
     }
 

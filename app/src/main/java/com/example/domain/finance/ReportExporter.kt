@@ -18,6 +18,7 @@ import com.example.domain.model.Expense
 import com.example.domain.model.Invoice
 import com.example.domain.model.Lease
 import com.example.domain.model.Payment
+import com.example.domain.security.TrustSealGenerator
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
@@ -200,12 +201,20 @@ object ReportExporter {
             landlordSig != null -> "Signed by Landlord / Pending Tenant Signature"
             else -> "Unsigned"
         }
+        val sealDigest = lease.trustSealDigest?.takeIf { it.isNotBlank() }
+            ?: TrustSealGenerator.computeLeaseSeal(
+                lease.copy(landlordSignature = landlordSig, tenantSignature = tenantSig)
+            )
+        val tenantKycLabel = if (lease.tenantIdVerified) "ID Verified" else "Pending ID Verification"
+        val landlordKycLabel = if (lease.landlordIdVerified) "ID Verified" else "Pending ID Verification"
         return listOf(
             "[H]TENANCY PARTIES & TERM",
             "Tenant: ${lease.tenantName} (${lease.tenantPhone})",
+            "Identity Parity: Tenant ($tenantKycLabel) • Landlord ($landlordKycLabel)",
             "Lease Status: ${lease.statusEnum().label}",
             "Execution Status: $execStatus",
             "Term: ${CurrencyUtils.formatDate(lease.startDateEpochMs)} to ${CurrencyUtils.formatDate(lease.endDateEpochMs)}",
+            "Tamper-Evident Trust Seal: $sealDigest",
             "---",
             "[H]FINANCIAL TERMS (KES)",
             "Monthly Rent: ${CurrencyUtils.formatKes(lease.rentCents, true)}",

@@ -289,6 +289,17 @@ enum class ScanFilterMode(val label: String) {
     BLACK_AND_WHITE("B&W High Contrast")
 }
 
+enum class DocumentStorageScope(val label: String) {
+    UNIT_VAULT("Unit Vault"),
+    ACCOUNT_VAULT("Account Storage")
+}
+
+enum class DocumentOcrSource(val label: String) {
+    NONE("Manual"),
+    ML_KIT("ML Kit OCR"),
+    GEMINI_AI("Gemini AI")
+}
+
 enum class AnnotationType(val label: String) {
     HIGHLIGHT("Highlight"),
     STICKY_NOTE("Sticky Note")
@@ -299,6 +310,33 @@ enum class AnnotationColor(val label: String) {
     COBALT("Cobalt"),
     EMERALD("Emerald"),
     ROSE("Rose")
+}
+
+enum class KycStatus(val label: String) {
+    UNVERIFIED("Unverified"),
+    OCR_VERIFIED("OCR Verified"),
+    PENDING_ADMIN_REVIEW("Pending Admin Review"),
+    ADMIN_APPROVED("Admin Verified"),
+    REJECTED("Rejected")
+}
+
+enum class OwnershipVerificationStatus(val label: String) {
+    UNVERIFIED("Unverified"),
+    PENDING_REVIEW("Pending Review"),
+    VERIFIED("Verified"),
+    REJECTED("Rejected")
+}
+
+enum class KycSubmissionType(val label: String) {
+    IDENTITY_KYC("Identity KYC"),
+    LANDLORD_OWNERSHIP_KYC("Landlord Ownership & Paybill")
+}
+
+enum class OwnershipProofCategory(val label: String) {
+    TITLE_DEED("Title Deed / Allotment"),
+    RATES_RECEIPT("County Rates Receipt"),
+    UTILITY_BILL("KPLC / Water Utility Bill"),
+    AGENCY_MANDATE("Signed Management Mandate")
 }
 
 @Keep
@@ -320,11 +358,21 @@ data class UserProfile(
     val notifyMaintenance: Boolean = true,
     val notifyAnnouncements: Boolean = true,
     val suspended: Boolean = false,
+    val kycStatus: String = KycStatus.UNVERIFIED.name,
+    val idOcrMatched: Boolean = false,
+    val idScanDocId: String? = null,
+    val kycSubmittedAtEpochMs: Long? = null,
+    val kycReviewedAtEpochMs: Long? = null,
+    val kycReviewedByUid: String? = null,
+    val kycReviewNote: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun roleEnums(): List<UserRole> = roles.map { safeEnum(it, UserRole.TENANT) }
     fun activeRoleEnum(): UserRole = safeEnum(activeRole, UserRole.TENANT)
+    fun kycStatusEnum(): KycStatus = safeEnum(kycStatus, KycStatus.UNVERIFIED)
+    fun hasVerifiedIdentity(): Boolean =
+        kycStatusEnum() == KycStatus.OCR_VERIFIED || kycStatusEnum() == KycStatus.ADMIN_APPROVED
 
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> = mapOf(
@@ -343,6 +391,13 @@ data class UserProfile(
         "notifyMaintenance" to notifyMaintenance,
         "notifyAnnouncements" to notifyAnnouncements,
         "suspended" to suspended,
+        "kycStatus" to kycStatusEnum().name,
+        "idOcrMatched" to idOcrMatched,
+        "idScanDocId" to idScanDocId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+        "kycSubmittedAtEpochMs" to kycSubmittedAtEpochMs,
+        "kycReviewedAtEpochMs" to kycReviewedAtEpochMs,
+        "kycReviewedByUid" to kycReviewedByUid?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+        "kycReviewNote" to kycReviewNote?.trim()?.take(400)?.takeIf { it.isNotBlank() },
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -401,9 +456,14 @@ data class Organization(
     val verifiedByUid: String? = null,
     val mpesaPaybill: String? = null,
     val mpesaTill: String? = null,
+    val ownershipStatus: String = OwnershipVerificationStatus.UNVERIFIED.name,
+    val paybillVerified: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun ownershipStatusEnum(): OwnershipVerificationStatus =
+        safeEnum(ownershipStatus, if (verified) OwnershipVerificationStatus.VERIFIED else OwnershipVerificationStatus.UNVERIFIED)
+
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> = mapOf(
         "name" to name,
@@ -418,6 +478,8 @@ data class Organization(
         "verifiedByUid" to verifiedByUid?.takeIf { it.isNotBlank() },
         "mpesaPaybill" to mpesaPaybill?.takeIf { it.isNotBlank() },
         "mpesaTill" to mpesaTill?.takeIf { it.isNotBlank() },
+        "ownershipStatus" to ownershipStatusEnum().name,
+        "paybillVerified" to paybillVerified,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -447,6 +509,7 @@ data class Property(
     val totalUnitsCount: Long = 0L,
     val occupiedUnitsCount: Long = 0L,
     val landlordVerified: Boolean = false,
+    val paybillVerified: Boolean = false,
     val mpesaPaybill: String? = null,
     val mpesaTill: String? = null,
     val mpesaAccountPrefix: String? = null,
@@ -482,6 +545,7 @@ data class Property(
         "totalUnitsCount" to totalUnitsCount,
         "occupiedUnitsCount" to occupiedUnitsCount,
         "landlordVerified" to landlordVerified,
+        "paybillVerified" to paybillVerified,
         "mpesaPaybill" to mpesaPaybill?.takeIf { it.isNotBlank() },
         "mpesaTill" to mpesaTill?.takeIf { it.isNotBlank() },
         "mpesaAccountPrefix" to mpesaAccountPrefix?.takeIf { it.isNotBlank() },
@@ -519,6 +583,7 @@ data class RentalUnit(
     val currentTenantUid: String? = null,
     val currentLeaseId: String? = null,
     val landlordVerified: Boolean = false,
+    val paybillVerified: Boolean = false,
     val mpesaPaybill: String? = null,
     val mpesaTill: String? = null,
     val mpesaAccountPrefix: String? = null,
@@ -556,6 +621,7 @@ data class RentalUnit(
         "currentTenantUid" to currentTenantUid?.takeIf { it.isNotBlank() },
         "currentLeaseId" to currentLeaseId?.takeIf { it.isNotBlank() },
         "landlordVerified" to landlordVerified,
+        "paybillVerified" to paybillVerified,
         "mpesaPaybill" to mpesaPaybill?.takeIf { it.isNotBlank() },
         "mpesaTill" to mpesaTill?.takeIf { it.isNotBlank() },
         "mpesaAccountPrefix" to mpesaAccountPrefix?.takeIf { it.isNotBlank() },
@@ -589,6 +655,7 @@ data class RentalApplication(
     val notes: String? = null,
     val reviewerNotes: String? = null,
     val status: String = ApplicationStatus.SUBMITTED.name,
+    val applicantIdVerified: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -613,6 +680,7 @@ data class RentalApplication(
         "notes" to notes?.takeIf { it.isNotBlank() },
         "reviewerNotes" to reviewerNotes?.takeIf { it.isNotBlank() },
         "status" to status,
+        "applicantIdVerified" to applicantIdVerified,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -698,6 +766,9 @@ data class Lease(
     val moveOutNoticeReason: String? = null,
     val moveOutNoticeReviewedAtMs: Long? = null,
     val moveOutNoticeResponseNote: String? = null,
+    val tenantIdVerified: Boolean = false,
+    val landlordIdVerified: Boolean = false,
+    val trustSealDigest: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -763,6 +834,9 @@ data class Lease(
         "moveOutNoticeReason" to moveOutNoticeReason?.trim()?.take(500)?.takeIf { it.isNotBlank() },
         "moveOutNoticeReviewedAtMs" to moveOutNoticeReviewedAtMs,
         "moveOutNoticeResponseNote" to moveOutNoticeResponseNote?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+        "tenantIdVerified" to tenantIdVerified,
+        "landlordIdVerified" to landlordIdVerified,
+        "trustSealDigest" to trustSealDigest?.trim()?.take(80)?.takeIf { it.isNotBlank() },
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -899,6 +973,7 @@ data class PaymentReceiptPdf(
     val pdfDataUri: String = "",
     val status: String = PaymentReceiptStatus.ISSUED.name,
     val voidReason: String? = null,
+    val trustSealDigest: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -936,6 +1011,7 @@ data class PaymentReceiptPdf(
         "pdfDataUri" to pdfDataUri.trim(),
         "status" to statusEnum().name,
         "voidReason" to voidReason?.trim()?.take(300)?.takeIf { it.isNotBlank() },
+        "trustSealDigest" to trustSealDigest?.trim()?.take(80)?.takeIf { it.isNotBlank() },
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -1279,6 +1355,7 @@ data class MaintenanceRequest(
     val repairCostCents: Long = 0L,
     val imageRefs: List<String> = emptyList(),
     val latestUpdateNote: String? = null,
+    val completedAtEpochMs: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -1308,6 +1385,55 @@ data class MaintenanceRequest(
         "repairCostCents" to repairCostCents,
         "imageRefs" to imageRefs,
         "latestUpdateNote" to latestUpdateNote?.takeIf { it.isNotBlank() },
+        "completedAtEpochMs" to completedAtEpochMs,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    ).filterValues { it != null } as Map<String, Any>
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UnitMaintenanceLog(
+    @DocumentId val id: String = "",
+    val requestId: String = "",
+    val orgId: String = "",
+    val propertyId: String = "",
+    val propertyName: String = "",
+    val unitId: String = "",
+    val unitNumber: String = "",
+    val title: String = "",
+    val category: String = MaintenanceCategory.GENERAL_REPAIR.name,
+    val priority: String = MaintenancePriority.MEDIUM.name,
+    val status: String = MaintenanceStatus.SUBMITTED.name,
+    val sanitizedSummary: String = "",
+    val resolutionNote: String? = null,
+    val reportedAtEpochMs: Long = 0L,
+    val completedAtEpochMs: Long? = null,
+    val updatedAtEpochMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun categoryEnum(): MaintenanceCategory = safeEnum(category, MaintenanceCategory.GENERAL_REPAIR)
+    fun priorityEnum(): MaintenancePriority = safeEnum(priority, MaintenancePriority.MEDIUM)
+    fun statusEnum(): MaintenanceStatus = safeEnum(status, MaintenanceStatus.SUBMITTED)
+
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "requestId" to requestId,
+        "orgId" to orgId,
+        "propertyId" to propertyId,
+        "propertyName" to propertyName,
+        "unitId" to unitId,
+        "unitNumber" to unitNumber,
+        "title" to title,
+        "category" to category,
+        "priority" to priority,
+        "status" to status,
+        "sanitizedSummary" to sanitizedSummary,
+        "resolutionNote" to resolutionNote?.takeIf { it.isNotBlank() },
+        "reportedAtEpochMs" to reportedAtEpochMs,
+        "completedAtEpochMs" to completedAtEpochMs,
+        "updatedAtEpochMs" to updatedAtEpochMs,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -1922,6 +2048,8 @@ data class ScannedDocument(
     val extractedSummary: String? = null,
     val aiExtracted: Boolean = false,
     val tenantVisible: Boolean = true,
+    val storageScope: String = DocumentStorageScope.UNIT_VAULT.name,
+    val ocrSource: String = DocumentOcrSource.NONE.name,
     val uploadedByUid: String = "",
     val uploadedByName: String = "",
     val uploadedByRole: String = UserRole.LANDLORD.name,
@@ -1931,6 +2059,12 @@ data class ScannedDocument(
     fun typeEnum(): DocumentType = safeEnum(documentType, DocumentType.OTHER)
     fun filterModeEnum(): ScanFilterMode = safeEnum(filterMode, ScanFilterMode.CRISP_DOCUMENT)
     fun uploaderRoleEnum(): UserRole = safeEnum(uploadedByRole, UserRole.LANDLORD)
+    fun storageScopeEnum(): DocumentStorageScope = safeEnum(storageScope, DocumentStorageScope.UNIT_VAULT)
+    fun isAccountVault(): Boolean = storageScopeEnum() == DocumentStorageScope.ACCOUNT_VAULT
+    fun ocrSourceEnum(): DocumentOcrSource = safeEnum(
+        ocrSource,
+        if (aiExtracted) DocumentOcrSource.GEMINI_AI else DocumentOcrSource.NONE
+    )
 
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> = mapOf(
@@ -1947,6 +2081,8 @@ data class ScannedDocument(
         "tenantName" to tenantName?.trim()?.take(100)?.takeIf { it.isNotBlank() },
         "paymentId" to paymentId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
         "expenseId" to expenseId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+        "storageScope" to storageScopeEnum().name,
+        "ocrSource" to ocrSourceEnum().name,
         "documentType" to typeEnum().name,
         "title" to title.trim().take(140),
         "notes" to notes?.trim()?.take(800)?.takeIf { it.isNotBlank() },
@@ -2101,4 +2237,72 @@ object KenyaCounties {
         "Kakamega"
     )
 }
+
+@Keep
+@IgnoreExtraProperties
+data class KycSubmission(
+    @DocumentId val id: String = "",
+    val applicantUid: String = "",
+    val applicantName: String = "",
+    val applicantEmail: String = "",
+    val applicantPhone: String = "",
+    val submissionType: String = KycSubmissionType.IDENTITY_KYC.name,
+    val idNumberMasked: String = "",
+    val idNumberHash: String = "",
+    val ocrMatched: Boolean = false,
+    val ocrMatchedCandidate: String? = null,
+    val ocrExtractedText: String? = null,
+    val scanDocId: String = "",
+    val pageImageRefs: List<String> = emptyList(),
+    val orgId: String? = null,
+    val orgName: String? = null,
+    val ownershipProofCategory: String? = null,
+    val mpesaShortcode: String? = null,
+    val status: String = KycStatus.PENDING_ADMIN_REVIEW.name,
+    val submittedAtEpochMs: Long = 0L,
+    val reviewedAtEpochMs: Long? = null,
+    val reviewedByUid: String? = null,
+    val reviewNote: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun submissionTypeEnum(): KycSubmissionType =
+        safeEnum(submissionType, KycSubmissionType.IDENTITY_KYC)
+
+    fun statusEnum(): KycStatus =
+        safeEnum(status, KycStatus.PENDING_ADMIN_REVIEW)
+
+    fun proofCategoryEnum(): OwnershipProofCategory? =
+        ownershipProofCategory?.let { raw ->
+            enumValues<OwnershipProofCategory>().firstOrNull { it.name == raw }
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "applicantUid" to applicantUid.trim().take(128),
+        "applicantName" to applicantName.trim().ifBlank { "RentFlow User" }.take(100),
+        "applicantEmail" to applicantEmail.trim().lowercase().take(150),
+        "applicantPhone" to applicantPhone.trim().take(30),
+        "submissionType" to submissionTypeEnum().name,
+        "idNumberMasked" to idNumberMasked.trim().take(40),
+        "idNumberHash" to idNumberHash.trim().take(128),
+        "ocrMatched" to ocrMatched,
+        "ocrMatchedCandidate" to ocrMatchedCandidate?.trim()?.take(40)?.takeIf { it.isNotBlank() },
+        "ocrExtractedText" to ocrExtractedText?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+        "scanDocId" to scanDocId.trim().take(128),
+        "pageImageRefs" to pageImageRefs.take(ScannedDocument.MAX_PAGES),
+        "orgId" to orgId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+        "orgName" to orgName?.trim()?.take(120)?.takeIf { it.isNotBlank() },
+        "ownershipProofCategory" to ownershipProofCategory?.trim()?.take(40)?.takeIf { it.isNotBlank() },
+        "mpesaShortcode" to mpesaShortcode?.trim()?.take(20)?.takeIf { it.isNotBlank() },
+        "status" to statusEnum().name,
+        "submittedAtEpochMs" to submittedAtEpochMs.coerceAtLeast(1L),
+        "reviewedAtEpochMs" to reviewedAtEpochMs,
+        "reviewedByUid" to reviewedByUid?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+        "reviewNote" to reviewNote?.trim()?.take(400)?.takeIf { it.isNotBlank() },
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    ).filterValues { it != null } as Map<String, Any>
+}
+
 

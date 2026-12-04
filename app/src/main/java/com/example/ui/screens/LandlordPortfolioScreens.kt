@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,10 +42,12 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditLocationAlt
 import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.AlertDialog
@@ -119,6 +123,7 @@ import com.example.data.notifications.PushDeepLink
 import com.example.domain.finance.LeaseAutomationEngine
 import com.example.domain.model.DepositSettlement
 import com.example.domain.model.DepositSettlementStatus
+import com.example.domain.model.DocumentStorageScope
 import com.example.domain.model.DocumentType
 import com.example.domain.model.EscalationType
 import com.example.domain.model.MoveInChecklist
@@ -127,6 +132,9 @@ import com.example.domain.model.MoveInConditionChecklist
 import com.example.domain.model.MoveOutNoticeStatus
 import com.example.domain.model.RenewalMode
 import com.example.domain.model.ScannedDocument
+import com.example.domain.maintenance.UnitMaintenanceHistorySummary
+import com.example.domain.security.TrustSealGenerator
+import com.example.domain.security.TrustSealVerification
 import com.example.ui.components.BuildingLocationPickerDialog
 import com.example.ui.components.ChecklistOverviewTab
 import com.example.ui.components.CriticalActionConfirmationDialog
@@ -135,21 +143,29 @@ import com.example.ui.components.DocumentVaultDialog
 import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
+import com.example.ui.components.IdVerifiedBadge
+import com.example.ui.components.DashboardCardListSkeleton
+import com.example.ui.components.DashboardSkeletonVariant
 import com.example.ui.components.LandlordDepositSettlementDialog
 import com.example.ui.components.LandlordMoveInChecklistDialog
+import com.example.ui.components.LandlordQrPosterStudioDialog
 import com.example.ui.components.LeaseAutomationBadges
 import com.example.ui.components.LeaseAutomationPolicyDialog
 import com.example.ui.components.LeaseRenewalSweepDialog
-import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.MoveInChecklistPdfViewerDialog
 import com.example.ui.components.MoveInConditionChecklistFullScreenDialog
 import com.example.ui.components.MoveOutNoticeReviewDialog
 import com.example.ui.components.PaymentInstructionCard
 import com.example.ui.components.PendingScanPayload
 import com.example.ui.components.PillTone
+import com.example.ui.components.PropertyUnitHistoryPickerDialog
 import com.example.ui.components.RentFlowFrostedScrollableTabRow
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.TrustSealBadgeChip
+import com.example.ui.components.TrustSealVerifierDialog
+import com.example.ui.components.UnitMaintenanceHistoryDialog
+import com.example.ui.components.UnitMaintenanceHistorySummaryCard
 import com.example.ui.components.translucentCardBorder
 import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
@@ -197,6 +213,8 @@ fun LandlordPortfolioScreen(
     val scannedDocsState by viewModel.scannedDocuments.collectAsStateWithLifecycle()
     val activeAnnotationsState by viewModel.activeDocumentAnnotations.collectAsStateWithLifecycle()
     val scanOcrState by viewModel.scanOcrState.collectAsStateWithLifecycle()
+    val unitMaintenanceSummaries by viewModel.unitMaintenanceSummariesByUnitId.collectAsStateWithLifecycle()
+    val selectedUnitHistoryState by viewModel.selectedUnitMaintenanceHistory.collectAsStateWithLifecycle()
     val activeOrgId by viewModel.activeOrgId.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
 
@@ -239,7 +257,16 @@ fun LandlordPortfolioScreen(
     var leaseForMoveOutReview by remember { mutableStateOf<Lease?>(null) }
     var showRenewalSweepDialog by remember { mutableStateOf(false) }
     var vaultTarget by remember { mutableStateOf<Pair<String?, String>?>(null) }
-    var scannerTarget by remember { mutableStateOf<Triple<RentalUnit, Lease?, DocumentType>?>(null) }
+    var scannerTarget by remember { mutableStateOf<Triple<RentalUnit?, Lease?, DocumentType>?>(null) }
+    var qrStudioTarget by remember { mutableStateOf<Pair<Property, RentalUnit?>?>(null) }
+    var historyUnitTarget by remember { mutableStateOf<RentalUnit?>(null) }
+    var historyPropertyPicker by remember { mutableStateOf<Property?>(null) }
+    var leaseSealToInspect by remember { mutableStateOf<TrustSealVerification?>(null) }
+
+    fun openUnitMaintenanceHistory(unit: RentalUnit) {
+        viewModel.setSelectedHistoryUnitId(unit.id)
+        historyUnitTarget = unit
+    }
 
     LaunchedEffect(
         deepLinkTarget,
@@ -345,6 +372,7 @@ fun LandlordPortfolioScreen(
                 0 -> PropertiesTab(
                     propsState = propsState,
                     units = units,
+                    unitMaintenanceSummaries = unitMaintenanceSummaries,
                     organizations = organizations,
                     activeOrgId = activeOrgId,
                     canInviteTeam = canInviteTeam,
@@ -372,7 +400,16 @@ fun LandlordPortfolioScreen(
                     onAddUnit = { prop -> propertyForUnitDialog = prop },
                     onAssignManager = { prop -> propertyForManagerDialog = prop },
                     onToggleArchive = { prop -> viewModel.toggleArchiveProperty(prop) },
-                    onDeleteProperty = { prop -> propertyToDelete = prop }
+                    onDeleteProperty = { prop -> propertyToDelete = prop },
+                    onOpenQrPoster = { prop -> qrStudioTarget = prop to null },
+                    onOpenRepairLogs = { prop ->
+                        val propUnits = units.filter { it.propertyId == prop.id }.sortedBy { it.unitNumber }
+                        if (propUnits.size == 1) {
+                            openUnitMaintenanceHistory(propUnits.first())
+                        } else {
+                            historyPropertyPicker = prop
+                        }
+                    }
                 )
                 1 -> UnitsMatrixTab(
                     allUnits = units,
@@ -380,6 +417,7 @@ fun LandlordPortfolioScreen(
                     filterState = unitFilterState,
                     properties = properties,
                     scannedDocuments = scannedDocuments,
+                    unitMaintenanceSummaries = unitMaintenanceSummaries,
                     isBusy = busy,
                     aiDraftState = aiUnitDraftState,
                     canCreateUnit = { prop -> PermissionPolicy.canCreateUnit(uid, activeRole, prop) },
@@ -428,7 +466,22 @@ fun LandlordPortfolioScreen(
                         val matchedLease = leases.firstOrNull { it.unitId == unit.id && it.statusEnum() == LeaseStatus.ACTIVE }
                             ?: leases.firstOrNull { it.unitId == unit.id }
                         scannerTarget = Triple(unit, matchedLease, DocumentType.LEASE_AGREEMENT)
-                    }
+                    },
+                    onOpenQrPosterForUnit = { unit ->
+                        val parentProp = properties.firstOrNull { it.id == unit.propertyId }
+                            ?: Property(
+                                id = unit.propertyId,
+                                orgId = unit.orgId,
+                                ownerUid = unit.ownerUid,
+                                name = unit.propertyName,
+                                city = unit.propertyCity,
+                                mpesaPaybill = unit.mpesaPaybill,
+                                mpesaTill = unit.mpesaTill,
+                                mpesaAccountPrefix = unit.mpesaAccountPrefix
+                            )
+                        qrStudioTarget = parentProp to unit
+                    },
+                    onOpenUnitMaintenanceHistory = { unit -> openUnitMaintenanceHistory(unit) }
                 )
                 2 -> ApplicationsTab(
                     appsState = appsState,
@@ -478,6 +531,7 @@ fun LandlordPortfolioScreen(
                     onOpenUnitVault = { lease ->
                         vaultTarget = lease.unitId to "${lease.propertyName} • Unit ${lease.unitNumber}"
                     },
+                    onInspectSeal = { verification -> leaseSealToInspect = verification },
                     onRenew = { lease -> leaseToRenew = lease },
                     onTerminate = { lease -> leaseToTerminate = lease }
                 )
@@ -656,6 +710,7 @@ fun LandlordPortfolioScreen(
         CreateLeaseDialog(
             unit = unit,
             preselectedApp = app,
+            landlordIdVerified = currentUser.hasVerifiedIdentity(),
             isBusy = busy,
             onDismiss = { unitForLeaseDialog = null },
             onCreate = { tenantUid, tenantName, tenantPhone, rentCents, depCents, startMs, endMs, dueDay, terms, renewalMode, escalationType, escalationPercent, escalationFixedCents, graceDays, lateFeePct, lateFeeEnabled, noticePeriodDays, autoBillingEnabled, billingLeadDays ->
@@ -680,11 +735,20 @@ fun LandlordPortfolioScreen(
                     lateFeeEnabled = lateFeeEnabled,
                     noticePeriodDays = noticePeriodDays,
                     autoBillingEnabled = autoBillingEnabled,
-                    billingLeadDays = billingLeadDays
+                    billingLeadDays = billingLeadDays,
+                    tenantIdVerified = app?.applicantIdVerified == true,
+                    landlordIdVerified = currentUser.hasVerifiedIdentity()
                 ) {
                     unitForLeaseDialog = null
                 }
             }
+        )
+    }
+
+    leaseSealToInspect?.let { verification ->
+        TrustSealVerifierDialog(
+            verification = verification,
+            onDismiss = { leaseSealToInspect = null }
         )
     }
 
@@ -909,21 +973,22 @@ fun LandlordPortfolioScreen(
             filterUnitId?.let { id -> units.firstOrNull { it.id == id } } ?: units.firstOrNull()
         }
         DocumentVaultDialog(
-            title = "Unit Document Vault",
+            title = if (filterUnitId.isNullOrBlank()) "Portfolio & Account Document Vault" else "Unit Document Vault",
             subtitle = subtitle,
             documents = filteredDocs,
-            canUpload = targetUnit != null,
+            canUpload = true,
             canDeleteDoc = { doc ->
                 doc.ownerUid == uid || doc.uploadedByUid == uid || activeRole == UserRole.ADMIN
             },
             canToggleTenantVisibility = true,
             isBusy = busy,
             onScanNewDocument = {
-                targetUnit?.let { u ->
-                    val matchedLease = leases.firstOrNull { it.unitId == u.id && it.statusEnum() == LeaseStatus.ACTIVE }
-                        ?: leases.firstOrNull { it.unitId == u.id }
-                    scannerTarget = Triple(u, matchedLease, DocumentType.LEASE_AGREEMENT)
+                val u = targetUnit
+                val matchedLease = u?.let { unitItem ->
+                    leases.firstOrNull { it.unitId == unitItem.id && it.statusEnum() == LeaseStatus.ACTIVE }
+                        ?: leases.firstOrNull { it.unitId == unitItem.id }
                 }
+                scannerTarget = Triple(u, matchedLease, DocumentType.LEASE_AGREEMENT)
             },
             onToggleTenantVisibility = { doc, visible ->
                 viewModel.updateScannedDocumentMetadata(doc, doc.title, doc.notes, visible)
@@ -959,20 +1024,24 @@ fun LandlordPortfolioScreen(
 
     scannerTarget?.let { (targetUnit, targetLease, initialDocType) ->
         DocumentScannerModal(
-            unitLabel = "${targetUnit.propertyName} • Unit ${targetUnit.unitNumber}",
+            unitLabel = targetUnit?.let { "${it.propertyName} • Unit ${it.unitNumber}" },
             tenantLabel = targetLease?.tenantName,
             allowedDocumentTypes = DocumentType.entries,
+            accountAllowedDocumentTypes = DocumentType.entries,
             initialDocumentType = initialDocType,
-            allowTenantVisibilityToggle = true,
+            allowTenantVisibilityToggle = targetUnit != null,
             initialTenantVisible = initialDocType in listOf(DocumentType.LEASE_AGREEMENT, DocumentType.PAYMENT_RECEIPT),
+            allowAccountStorageOption = targetUnit != null,
+            defaultStorageScope = if (targetUnit != null) DocumentStorageScope.UNIT_VAULT else DocumentStorageScope.ACCOUNT_VAULT,
             scanOcrState = scanOcrState,
             onExtractWithAi = { bmp, hint -> viewModel.extractDocumentWithAi(bmp, hint) },
+            onExtractWithMlKit = { bmps, hint -> viewModel.extractDocumentWithMlKit(bmps, hint) },
             onClearOcr = { viewModel.clearDocumentOcr() },
             onDismiss = { scannerTarget = null },
             onConfirmScan = { payload: PendingScanPayload ->
                 viewModel.uploadScannedDocument(
-                    unit = targetUnit,
-                    lease = targetLease,
+                    unit = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else targetUnit,
+                    lease = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else targetLease,
                     documentType = payload.documentType,
                     title = payload.title,
                     notes = payload.notes,
@@ -983,6 +1052,8 @@ fun LandlordPortfolioScreen(
                     extractedDateText = payload.extractedDateText,
                     extractedSummary = payload.extractedSummary,
                     aiExtracted = payload.aiExtracted,
+                    ocrSource = payload.ocrSource,
+                    storageScope = payload.storageScope,
                     tenantVisible = payload.tenantVisible,
                     uploaderName = currentUser.fullName,
                     uploaderRole = activeRole
@@ -992,6 +1063,44 @@ fun LandlordPortfolioScreen(
             }
         )
     }
+
+    qrStudioTarget?.let { (targetProp, targetUnit) ->
+        val propUnits = remember(units, targetProp.id) {
+            units.filter { it.propertyId == targetProp.id }.sortedBy { it.unitNumber }
+        }
+        LandlordQrPosterStudioDialog(
+            property = targetProp,
+            propertyUnits = propUnits,
+            initialUnit = targetUnit,
+            onDismiss = { qrStudioTarget = null }
+        )
+    }
+
+    historyPropertyPicker?.let { prop ->
+        val propUnits = remember(units, prop.id) {
+            units.filter { it.propertyId == prop.id }.sortedBy { it.unitNumber }
+        }
+        PropertyUnitHistoryPickerDialog(
+            property = prop,
+            units = propUnits,
+            summariesByUnitId = unitMaintenanceSummaries,
+            onDismiss = { historyPropertyPicker = null },
+            onSelectUnit = { chosenUnit ->
+                historyPropertyPicker = null
+                openUnitMaintenanceHistory(chosenUnit)
+            }
+        )
+    }
+
+    historyUnitTarget?.let { targetUnit ->
+        UnitMaintenanceHistoryDialog(
+            propertyName = targetUnit.propertyName,
+            unitNumber = targetUnit.unitNumber,
+            historyState = selectedUnitHistoryState,
+            isTenantView = false,
+            onDismiss = { historyUnitTarget = null }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -999,6 +1108,7 @@ fun LandlordPortfolioScreen(
 private fun PropertiesTab(
     propsState: UiState<List<Property>>,
     units: List<RentalUnit>,
+    unitMaintenanceSummaries: Map<String, UnitMaintenanceHistorySummary> = emptyMap(),
     organizations: List<Organization>,
     activeOrgId: String?,
     canInviteTeam: Boolean,
@@ -1018,7 +1128,9 @@ private fun PropertiesTab(
     onAddUnit: (Property) -> Unit,
     onAssignManager: (Property) -> Unit,
     onToggleArchive: (Property) -> Unit,
-    onDeleteProperty: (Property) -> Unit
+    onDeleteProperty: (Property) -> Unit,
+    onOpenQrPoster: (Property) -> Unit = {},
+    onOpenRepairLogs: (Property) -> Unit = {}
 ) {
     if (organizations.isEmpty()) {
         Box(Modifier.padding(16.dp)) {
@@ -1117,11 +1229,36 @@ private fun PropertiesTab(
             }
         }
 
-        when (propsState) {
-            is UiState.Loading -> LoadingStateBox("Loading properties...")
-            is UiState.Error -> Box(Modifier.padding(16.dp)) { ErrorBannerCard(propsState.message) }
-            is UiState.Success -> {
-                val props = propsState.data
+        val propsStage = when (propsState) {
+            is UiState.Loading -> "loading"
+            is UiState.Error -> "error"
+            is UiState.Success -> "success"
+        }
+        Crossfade(
+            targetState = propsStage,
+            animationSpec = tween(durationMillis = 220),
+            label = "properties_tab_crossfade",
+            modifier = Modifier.fillMaxSize()
+        ) { stage ->
+        when (stage) {
+            "loading" -> LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "portfolio_properties_skeleton") {
+                    DashboardCardListSkeleton(
+                        count = 3,
+                        variant = DashboardSkeletonVariant.PROPERTY_LISTING,
+                        testTag = "portfolio_properties_skeleton"
+                    )
+                }
+            }
+            "error" -> Box(Modifier.padding(16.dp)) {
+                ErrorBannerCard((propsState as? UiState.Error)?.message ?: "Unable to load properties")
+            }
+            else -> {
+                val props = (propsState as? UiState.Success)?.data ?: return@Crossfade
                 if (props.isEmpty()) {
                     Box(Modifier.padding(16.dp)) {
                         EmptyStateCard(
@@ -1316,59 +1453,81 @@ private fun PropertiesTab(
                                             color = MaterialTheme.colorScheme.secondary
                                         )
                                     }
-                                    if (allowCreateUnit || allowManage || allowAssignMgr || (propUnits.isEmpty() && allowDelete)) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth()
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        val propTotalRepairs = propUnits.sumOf { unitMaintenanceSummaries[it.id]?.totalCount ?: 0 }
+                                        OutlinedButton(
+                                            onClick = { onOpenRepairLogs(prop) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("property_repair_logs_button_${prop.id}")
                                         ) {
-                                            if (allowCreateUnit) {
-                                                OutlinedButton(
-                                                    onClick = { onAddUnit(prop) },
-                                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                                ) {
-                                                    Icon(Icons.Filled.MeetingRoom, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("Unit", maxLines = 1)
-                                                }
+                                            Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = if (propTotalRepairs > 0) "Repair Logs ($propTotalRepairs)" else "Repair Logs",
+                                                maxLines = 1
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onOpenQrPoster(prop) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("property_qr_poster_button_${prop.id}")
+                                        ) {
+                                            Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("QR Poster", maxLines = 1)
+                                        }
+                                        if (allowCreateUnit) {
+                                            OutlinedButton(
+                                                onClick = { onAddUnit(prop) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.MeetingRoom, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Add Unit", maxLines = 1)
                                             }
-                                            if (allowManage) {
-                                                OutlinedButton(
-                                                    onClick = { onEditProperty(prop) },
-                                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edit_property_button_${prop.id}")
-                                                ) {
-                                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("Edit", maxLines = 1)
-                                                }
+                                        }
+                                        if (allowManage) {
+                                            OutlinedButton(
+                                                onClick = { onEditProperty(prop) },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("edit_property_button_${prop.id}")
+                                            ) {
+                                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Edit", maxLines = 1)
                                             }
-                                            if (allowAssignMgr) {
-                                                IconButton(
-                                                    onClick = { onAssignManager(prop) },
-                                                    modifier = Modifier.size(48.dp)
-                                                ) {
-                                                    Icon(Icons.Filled.PersonAdd, contentDescription = "Assign Manager")
-                                                }
+                                        }
+                                        if (allowAssignMgr) {
+                                            IconButton(
+                                                onClick = { onAssignManager(prop) },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.PersonAdd, contentDescription = "Assign Manager")
                                             }
-                                            if (allowManage) {
-                                                IconButton(
-                                                    onClick = { onToggleArchive(prop) },
-                                                    modifier = Modifier.size(48.dp)
-                                                ) {
-                                                    Icon(Icons.Filled.Archive, contentDescription = if (prop.archived) "Restore Property" else "Archive Property")
-                                                }
+                                        }
+                                        if (allowManage) {
+                                            IconButton(
+                                                onClick = { onToggleArchive(prop) },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Archive, contentDescription = if (prop.archived) "Restore Property" else "Archive Property")
                                             }
-                                            if (propUnits.isEmpty() && allowDelete) {
-                                                IconButton(
-                                                    onClick = { onDeleteProperty(prop) },
-                                                    modifier = Modifier.size(48.dp).testTag("delete_property_button_${prop.id}")
-                                                ) {
-                                                    Icon(
-                                                        Icons.Filled.DeleteOutline,
-                                                        contentDescription = "Delete Property",
-                                                        tint = StatusError
-                                                    )
-                                                }
+                                        }
+                                        if (propUnits.isEmpty() && allowDelete) {
+                                            IconButton(
+                                                onClick = { onDeleteProperty(prop) },
+                                                modifier = Modifier.size(48.dp).testTag("delete_property_button_${prop.id}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.DeleteOutline,
+                                                    contentDescription = "Delete Property",
+                                                    tint = StatusError
+                                                )
                                             }
                                         }
                                     }
@@ -1378,6 +1537,7 @@ private fun PropertiesTab(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1401,6 +1561,7 @@ private fun UnitsMatrixTab(
     filterState: UnitMatrixFilterState,
     properties: List<Property>,
     scannedDocuments: List<ScannedDocument>,
+    unitMaintenanceSummaries: Map<String, UnitMaintenanceHistorySummary> = emptyMap(),
     isBusy: Boolean,
     aiDraftState: AiTaskState,
     canCreateUnit: (Property) -> Boolean,
@@ -1439,16 +1600,43 @@ private fun UnitsMatrixTab(
     onDeleteUnit: (RentalUnit) -> Unit,
     onAssignTenant: (RentalUnit) -> Unit,
     onOpenVault: (RentalUnit?) -> Unit,
-    onScanForUnit: (RentalUnit) -> Unit
+    onScanForUnit: (RentalUnit) -> Unit,
+    onOpenQrPosterForUnit: (RentalUnit) -> Unit = {},
+    onOpenUnitMaintenanceHistory: (RentalUnit) -> Unit = {}
 ) {
     var selectedUnit by remember { mutableStateOf<RentalUnit?>(null) }
     var unitToDelete by remember { mutableStateOf<RentalUnit?>(null) }
 
-    when (filteredUnitsState) {
-        is UiState.Loading -> LoadingStateBox("Loading units...")
-        is UiState.Error -> Box(Modifier.padding(16.dp)) { ErrorBannerCard(filteredUnitsState.message) }
-        is UiState.Success -> {
-            val units = filteredUnitsState.data
+    val unitsStage = when (filteredUnitsState) {
+        is UiState.Loading -> "loading"
+        is UiState.Error -> "error"
+        is UiState.Success -> "success"
+    }
+    Crossfade(
+        targetState = unitsStage,
+        animationSpec = tween(durationMillis = 220),
+        label = "units_tab_crossfade",
+        modifier = Modifier.fillMaxSize()
+    ) { stage ->
+    when (stage) {
+        "loading" -> LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "portfolio_units_skeleton") {
+                DashboardCardListSkeleton(
+                    count = 3,
+                    variant = DashboardSkeletonVariant.UNIT_CARD,
+                    testTag = "portfolio_units_skeleton"
+                )
+            }
+        }
+        "error" -> Box(Modifier.padding(16.dp)) {
+            ErrorBannerCard((filteredUnitsState as? UiState.Error)?.message ?: "Unable to load units")
+        }
+        else -> {
+            val units = (filteredUnitsState as? UiState.Success)?.data ?: return@Crossfade
             if (allUnits.isEmpty()) {
                 val creatableProp = properties.firstOrNull { !it.archived && canCreateUnit(it) }
                 Box(Modifier.padding(16.dp)) {
@@ -1595,6 +1783,19 @@ private fun UnitsMatrixTab(
                                                     color = MaterialTheme.colorScheme.secondary
                                                 )
                                             }
+                                            val unitRepairSummary = unitMaintenanceSummaries[unit.id]
+                                            if (unitRepairSummary != null && unitRepairSummary.totalCount > 0) {
+                                                val activeRepairs = unitRepairSummary.openCount + unitRepairSummary.inProgressCount
+                                                Text(
+                                                    text = if (activeRepairs > 0) {
+                                                        "${unitRepairSummary.totalCount} repair(s) • $activeRepairs active"
+                                                    } else {
+                                                        "${unitRepairSummary.totalCount} repair log(s)"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (activeRepairs > 0) StatusWarning else MaterialTheme.colorScheme.secondary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1605,14 +1806,17 @@ private fun UnitsMatrixTab(
             }
         }
     }
+    }
 
     selectedUnit?.let { unit ->
         val parentProp = properties.firstOrNull { it.id == unit.propertyId }
         val unitDocCount = scannedDocuments.count { it.unitId == unit.id }
+        val unitRepairSummary = unitMaintenanceSummaries[unit.id] ?: UnitMaintenanceHistorySummary()
         UnitEditorDialog(
             unit = unit,
             parentProperty = parentProp,
             unitDocCount = unitDocCount,
+            maintenanceSummary = unitRepairSummary,
             canEditPricingOrDelete = canEditPricingOrDelete(unit),
             isBusy = isBusy,
             aiDraftState = aiDraftState,
@@ -1629,6 +1833,16 @@ private fun UnitsMatrixTab(
                 onClearAiDraft()
                 selectedUnit = null
                 onScanForUnit(unit)
+            },
+            onOpenUnitQrPoster = {
+                onClearAiDraft()
+                selectedUnit = null
+                onOpenQrPosterForUnit(unit)
+            },
+            onOpenMaintenanceHistory = {
+                onClearAiDraft()
+                selectedUnit = null
+                onOpenUnitMaintenanceHistory(unit)
             },
             onDraftWithAi = { unitNum, unitTypeLabel, rentCents, depCents, amenities ->
                 onDraftDescriptionWithAi(
@@ -1684,12 +1898,15 @@ private fun UnitEditorDialog(
     unit: RentalUnit,
     parentProperty: Property?,
     unitDocCount: Int,
+    maintenanceSummary: UnitMaintenanceHistorySummary = UnitMaintenanceHistorySummary(),
     canEditPricingOrDelete: Boolean,
     isBusy: Boolean,
     aiDraftState: AiTaskState,
     onDismiss: () -> Unit,
     onOpenVault: () -> Unit,
     onScanDocument: () -> Unit,
+    onOpenUnitQrPoster: () -> Unit = {},
+    onOpenMaintenanceHistory: () -> Unit = {},
     onDraftWithAi: (String, String, Long, Long, List<String>) -> Unit,
     onSave: (String, UnitType, Long, Long, UnitStatus, List<String>, String, List<String>, Boolean) -> Unit,
     onAssignTenant: () -> Unit,
@@ -1876,6 +2093,22 @@ private fun UnitEditorDialog(
                         Text("Scan Doc", maxLines = 1)
                     }
                 }
+                OutlinedButton(
+                    onClick = onOpenUnitQrPoster,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("unit_editor_qr_poster_button")
+                ) {
+                    Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Unit QR Poster (Repairs & Rent)")
+                }
+                UnitMaintenanceHistorySummaryCard(
+                    unitLabel = "${unit.propertyName} • Unit ${unit.unitNumber}",
+                    summary = maintenanceSummary,
+                    isTenantView = false,
+                    onOpenHistory = onOpenMaintenanceHistory,
+                    cardTestTag = "unit_editor_maintenance_history_card",
+                    buttonTestTag = "unit_editor_maintenance_history_button"
+                )
                 if (unit.statusEnum() in listOf(UnitStatus.AVAILABLE, UnitStatus.RESERVED)) {
                     OutlinedButton(
                         onClick = onAssignTenant,
@@ -1971,11 +2204,36 @@ private fun ApplicationsTab(
     onReview: (RentalApplication, ApplicationStatus, String?) -> Unit,
     onCreateLeaseFromApp: (RentalApplication) -> Unit
 ) {
-    when (appsState) {
-        is UiState.Loading -> LoadingStateBox("Loading applications...")
-        is UiState.Error -> Box(Modifier.padding(16.dp)) { ErrorBannerCard(appsState.message) }
-        is UiState.Success -> {
-            val apps = appsState.data
+    val appsStage = when (appsState) {
+        is UiState.Loading -> "loading"
+        is UiState.Error -> "error"
+        is UiState.Success -> "success"
+    }
+    Crossfade(
+        targetState = appsStage,
+        animationSpec = tween(durationMillis = 220),
+        label = "applications_tab_crossfade",
+        modifier = Modifier.fillMaxSize()
+    ) { stage ->
+    when (stage) {
+        "loading" -> LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "portfolio_applications_skeleton") {
+                DashboardCardListSkeleton(
+                    count = 3,
+                    variant = DashboardSkeletonVariant.APPLICATION_CARD,
+                    testTag = "portfolio_applications_skeleton"
+                )
+            }
+        }
+        "error" -> Box(Modifier.padding(16.dp)) {
+            ErrorBannerCard((appsState as? UiState.Error)?.message ?: "Unable to load applications")
+        }
+        else -> {
+            val apps = (appsState as? UiState.Success)?.data ?: return@Crossfade
             if (apps.isEmpty()) {
                 Box(Modifier.padding(16.dp)) {
                     EmptyStateCard(
@@ -2011,7 +2269,13 @@ private fun ApplicationsTab(
                                         Text("${app.propertyName} • Unit ${app.unitNumber}", style = MaterialTheme.typography.bodySmall)
                                         Text("${app.applicantPhone} • Move-in ${app.desiredMoveInDate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    StatusPill(app.statusEnum().label, tone)
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        StatusPill(app.statusEnum().label, tone)
+                                        IdVerifiedBadge(verified = app.applicantIdVerified)
+                                    }
                                 }
                                 if (!app.notes.isNullOrBlank()) {
                                     Text("\"${app.notes}\"", style = MaterialTheme.typography.bodySmall)
@@ -2045,6 +2309,7 @@ private fun ApplicationsTab(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2070,14 +2335,40 @@ private fun LeasesTab(
     onOpenSettlement: (Lease) -> Unit,
     onScanLeaseDoc: (Lease) -> Unit,
     onOpenUnitVault: (Lease) -> Unit,
+    onInspectSeal: (TrustSealVerification) -> Unit,
     onRenew: (Lease) -> Unit,
     onTerminate: (Lease) -> Unit
 ) {
-    when (leasesState) {
-        is UiState.Loading -> LoadingStateBox("Loading leases...")
-        is UiState.Error -> Box(Modifier.padding(16.dp)) { ErrorBannerCard(leasesState.message) }
-        is UiState.Success -> {
-            val leases = leasesState.data
+    val leasesStage = when (leasesState) {
+        is UiState.Loading -> "loading"
+        is UiState.Error -> "error"
+        is UiState.Success -> "success"
+    }
+    Crossfade(
+        targetState = leasesStage,
+        animationSpec = tween(durationMillis = 220),
+        label = "leases_tab_crossfade",
+        modifier = Modifier.fillMaxSize()
+    ) { stage ->
+    when (stage) {
+        "loading" -> LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "portfolio_leases_skeleton") {
+                DashboardCardListSkeleton(
+                    count = 3,
+                    variant = DashboardSkeletonVariant.LEASE_CARD,
+                    testTag = "portfolio_leases_skeleton"
+                )
+            }
+        }
+        "error" -> Box(Modifier.padding(16.dp)) {
+            ErrorBannerCard((leasesState as? UiState.Error)?.message ?: "Unable to load leases")
+        }
+        else -> {
+            val leases = (leasesState as? UiState.Success)?.data ?: return@Crossfade
             if (leases.isEmpty()) {
                 Box(Modifier.padding(16.dp)) {
                     EmptyStateCard(
@@ -2169,6 +2460,24 @@ private fun LeasesTab(
                                         )
                                     }
                                     StatusPill(lease.statusEnum().label, tone)
+                                }
+                                val sealVerification = remember(lease) { TrustSealGenerator.verifyLeaseSeal(lease) }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    IdVerifiedBadge(
+                                        verified = lease.tenantIdVerified,
+                                        label = if (lease.tenantIdVerified) "Tenant ID Verified" else "Tenant ID Unverified"
+                                    )
+                                    IdVerifiedBadge(
+                                        verified = lease.landlordIdVerified,
+                                        label = if (lease.landlordIdVerified) "Landlord ID Verified" else "Landlord ID Unverified"
+                                    )
+                                    TrustSealBadgeChip(
+                                        verification = sealVerification,
+                                        onClick = { onInspectSeal(sealVerification) }
+                                    )
                                 }
                                 val leaseHasLandlordSig = lease.landlordSignature != null || conditionChecklist?.landlordSignature != null
                                 val leaseMutuallySigned = lease.isMutuallySigned() || conditionChecklist?.isMutuallySigned() == true
@@ -2401,6 +2710,7 @@ private fun LeasesTab(
                 }
             }
         }
+    }
     }
 }
 
@@ -3162,6 +3472,7 @@ private fun AssignManagerDialog(
 private fun CreateLeaseDialog(
     unit: RentalUnit,
     preselectedApp: RentalApplication?,
+    landlordIdVerified: Boolean = false,
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onCreate: (
@@ -3213,6 +3524,21 @@ private fun CreateLeaseDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (preselectedApp != null) {
+                        IdVerifiedBadge(
+                            verified = preselectedApp.applicantIdVerified,
+                            label = if (preselectedApp.applicantIdVerified) "Applicant ID Verified" else "Applicant ID Unverified"
+                        )
+                    }
+                    IdVerifiedBadge(
+                        verified = landlordIdVerified,
+                        label = if (landlordIdVerified) "Your ID Verified" else "Your ID Unverified"
+                    )
+                }
                 if (!err.isNullOrBlank()) ErrorBannerCard(err!!)
                 OutlinedTextField(value = tenantUid, onValueChange = { tenantUid = it }, label = { Text("Tenant User ID (UID)") }, singleLine = true)
                 OutlinedTextField(value = tenantName, onValueChange = { tenantName = it }, label = { Text("Tenant Full Name") }, singleLine = true)

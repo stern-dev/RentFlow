@@ -34,7 +34,9 @@ enum class VaultDateRangePreset(val label: String, val testTag: String) {
 enum class VaultSourceFilter(val label: String, val testTag: String) {
     ALL("All Sources", "doc_vault_chip_source_all"),
     OFFICIAL_RECORDS("Official Records", "doc_vault_chip_source_official"),
-    SCANNED_UPLOADS("Scanned Uploads", "doc_vault_chip_source_scanned")
+    SCANNED_UPLOADS("Scanned Uploads", "doc_vault_chip_source_scanned"),
+    ACCOUNT_VAULT("Account Storage", "doc_vault_chip_source_account"),
+    UNIT_VAULT("Unit Shared", "doc_vault_chip_source_unit")
 }
 
 data class DocumentVaultFilterState(
@@ -427,6 +429,10 @@ private fun DocumentVaultEntry.matchesSource(sourceFilter: VaultSourceFilter): B
     VaultSourceFilter.ALL -> true
     VaultSourceFilter.OFFICIAL_RECORDS -> isOfficialRecord()
     VaultSourceFilter.SCANNED_UPLOADS -> !isOfficialRecord()
+    VaultSourceFilter.ACCOUNT_VAULT ->
+        this is DocumentVaultEntry.ScannedEntry && document.isAccountVault()
+    VaultSourceFilter.UNIT_VAULT ->
+        isOfficialRecord() || (this is DocumentVaultEntry.ScannedEntry && !document.isAccountVault())
 }
 
 private fun Calendar.setToStartOfDay() {
@@ -496,6 +502,7 @@ private fun DocumentVaultEntry.matchesSearch(query: String): Boolean {
             document.title,
             document.unitNumber,
             document.propertyName,
+            if (document.isAccountVault()) "account vault personal storage" else null,
             document.tenantName,
             document.extractedReference,
             document.notes,

@@ -176,8 +176,12 @@ sealed interface TenantPreviewDocument {
             get() = document.title.ifBlank { document.typeEnum().label }
         override val subtitle: String
             get() = buildString {
-                append(document.propertyName.ifBlank { "Unit Vault" })
-                if (document.unitNumber.isNotBlank()) append(" • Unit ${document.unitNumber}")
+                if (document.isAccountVault() || document.propertyName.isBlank()) {
+                    append("Personal Account Storage")
+                } else {
+                    append(document.propertyName)
+                    if (document.unitNumber.isNotBlank()) append(" • Unit ${document.unitNumber}")
+                }
                 append(" • ${document.pageImageRefs.size.coerceAtLeast(1)} page(s)")
             }
         override val suggestedFileName: String
@@ -238,6 +242,21 @@ sealed interface TenantPreviewDocument {
                 if (!ref.isNullOrBlank()) {
                     add("Ref $ref" to PillTone.INFO)
                 }
+                if (receipt != null) {
+                    val seal = com.example.domain.security.TrustSealGenerator.verifyReceiptSeal(receipt)
+                    val sealTone = when (seal.status) {
+                        com.example.domain.security.TrustSealStatus.VERIFIED -> PillTone.SUCCESS
+                        com.example.domain.security.TrustSealStatus.MISMATCH -> PillTone.ERROR
+                        com.example.domain.security.TrustSealStatus.NOT_ISSUED -> PillTone.NEUTRAL
+                    }
+                    add(
+                        when (seal.status) {
+                            com.example.domain.security.TrustSealStatus.VERIFIED -> "Trust Seal Verified"
+                            com.example.domain.security.TrustSealStatus.MISMATCH -> "Seal Mismatch"
+                            com.example.domain.security.TrustSealStatus.NOT_ISSUED -> "Legacy Receipt"
+                        } to sealTone
+                    )
+                }
             }
     }
 
@@ -263,6 +282,19 @@ sealed interface TenantPreviewDocument {
                 val signed = (lease.landlordSignature ?: landlordFallbackSignature) != null &&
                     (lease.tenantSignature ?: tenantFallbackSignature) != null
                 add((if (signed) "Mutually Signed" else "Active Terms") to (if (signed) PillTone.SUCCESS else PillTone.NEUTRAL))
+                val seal = com.example.domain.security.TrustSealGenerator.verifyLeaseSeal(lease)
+                val sealTone = when (seal.status) {
+                    com.example.domain.security.TrustSealStatus.VERIFIED -> PillTone.SUCCESS
+                    com.example.domain.security.TrustSealStatus.MISMATCH -> PillTone.ERROR
+                    com.example.domain.security.TrustSealStatus.NOT_ISSUED -> PillTone.NEUTRAL
+                }
+                add(
+                    when (seal.status) {
+                        com.example.domain.security.TrustSealStatus.VERIFIED -> "Trust Seal Verified"
+                        com.example.domain.security.TrustSealStatus.MISMATCH -> "Seal Mismatch"
+                        com.example.domain.security.TrustSealStatus.NOT_ISSUED -> "Legacy Lease"
+                    } to sealTone
+                )
             }
     }
 

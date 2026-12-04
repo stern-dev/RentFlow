@@ -29,10 +29,13 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddHomeWork
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.ManageAccounts
@@ -107,10 +110,14 @@ import com.example.data.repository.UserOrgRepository
 import com.example.data.repository.UserRepository
 import com.example.data.security.BiometricAvailability
 import com.example.domain.finance.CurrencyUtils
+import com.example.domain.finance.MaintenanceScanPrefill
 import com.example.domain.finance.MpesaReceiptMatcher
 import com.example.domain.finance.MpesaSmsParser
 import com.example.domain.finance.ParsedRentQrNotice
+import com.example.domain.finance.PropertyQrCodeParser
+import com.example.domain.finance.PropertyQrIntent
 import com.example.domain.finance.RentReminderEngine
+import com.example.domain.finance.ScannedPropertyQrResolution
 import com.example.domain.model.InviteStatus
 import com.example.domain.model.MpesaCaptureSource
 import com.example.domain.model.MpesaReceipt
@@ -120,24 +127,41 @@ import com.example.domain.model.PaymentChannelType
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.domain.security.PermissionPolicy
+import com.example.data.ai.AiAssistantRepository
+import com.example.data.ai.ScanOcrUiState
+import com.example.domain.model.DocumentOcrSource
+import com.example.domain.model.DocumentStorageScope
+import com.example.domain.model.DocumentType
+import com.example.domain.model.LeaseStatus
+import com.example.domain.model.ScannedDocument
 import com.example.ui.components.DashboardEntranceRegistry
 import com.example.ui.components.DashboardFabAction
 import com.example.ui.components.DashboardFrostedFabMenu
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import com.example.ui.components.DocumentScannerModal
+import com.example.ui.components.DocumentVaultDialog
+import com.example.ui.components.DocumentVaultTab
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
-import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.LocalDashboardEntranceRegistry
 import com.example.ui.components.LocalFloatingChromePadding
 import com.example.ui.components.LocalHazeState
 import com.example.ui.components.NavItemData
+import com.example.ui.components.PendingScanPayload
+import com.example.ui.components.ProfileBootstrapSkeletonScreen
+import com.example.ui.components.PropertyQrHubDialog
 import com.example.ui.components.QrCodeScannerModal
 import com.example.ui.components.RentFlowAtmosphereBackdrop
 import com.example.ui.components.RentFlowFloatingPillDock
 import com.example.ui.components.RentFlowFrostedNavigationRail
 import com.example.ui.components.RentFlowFrostedTopBar
 import com.example.ui.components.SensitiveScreenScopeEffect
+import com.example.ui.media.MlKitDocumentScannerHelper
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import com.example.ui.screens.AdminPortalScreen
 import com.example.ui.screens.AuthScreen
@@ -393,22 +417,32 @@ private fun AuthenticatedRentFlowShell(
     val busy by authViewModel.busy.collectAsStateWithLifecycle()
     val authFeedback by authViewModel.feedback.collectAsStateWithLifecycle()
 
-    when (val st = profileState) {
-        is UiState.Loading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                LoadingStateBox("Loading your RentFlow profile...")
+    val profileStage = when (profileState) {
+        is UiState.Loading -> 0
+        is UiState.Error -> 1
+        is UiState.Success -> 2
+    }
+
+    Crossfade(
+        targetState = profileStage,
+        animationSpec = tween(durationMillis = 220),
+        label = "profile_bootstrap_crossfade"
+    ) { stage ->
+        when (stage) {
+            0 -> {
+                ProfileBootstrapSkeletonScreen()
             }
-        }
-        is UiState.Error -> {
-            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    ErrorBannerCard(st.message)
-                    OutlinedButton(onClick = onSignOut) { Text("Sign Out") }
+            1 -> {
+                val errMsg = (profileState as? UiState.Error)?.message ?: "Unable to load profile"
+                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ErrorBannerCard(errMsg)
+                        OutlinedButton(onClick = onSignOut) { Text("Sign Out") }
+                    }
                 }
             }
-        }
-        is UiState.Success -> {
-            val profile = st.data
+            else -> {
+                val profile = (profileState as? UiState.Success)?.data
             if (profile == null) {
                 val detectedInvites = (incomingInvitesState as? UiState.Success)?.data ?: emptyList()
                 TrackScreenPerformance(screenName = "role_onboarding", roleName = "NEW_USER")
@@ -487,6 +521,7 @@ private fun AuthenticatedRentFlowShell(
                 }
             }
         }
+        }
     }
 }
 
@@ -560,8 +595,12 @@ private fun RoleRoutedWorkspace(
     var showPaymentMethodsOverlay by remember { mutableStateOf(false) }
     var showMpesaReconcileOverlay by remember { mutableStateOf(false) }
     var showTenantQrScanner by remember { mutableStateOf(false) }
+    var showGlobalAccountVault by remember { mutableStateOf(false) }
+    var showGlobalAccountScanner by remember { mutableStateOf(false) }
     var prefilledTenantReceipt by remember { mutableStateOf<MpesaReceipt?>(null) }
     var prefilledTenantQrNotice by remember { mutableStateOf<ParsedRentQrNotice?>(null) }
+    var pendingMaintenanceScanPrefill by remember { mutableStateOf<MaintenanceScanPrefill?>(null) }
+    var activePropertyQrResolution by remember { mutableStateOf<ScannedPropertyQrResolution?>(null) }
     var activeTenantPayDeepLink by remember { mutableStateOf<PushDeepLink?>(null) }
     var activeTenantHomeDeepLink by remember { mutableStateOf<PushDeepLink?>(null) }
     var activePortfolioDeepLink by remember { mutableStateOf<PushDeepLink?>(null) }
@@ -1079,6 +1118,10 @@ private fun RoleRoutedWorkspace(
         val list by tenantVm.linkedLeases.collectAsStateWithLifecycle()
         list
     } else emptyList()
+    val tenantLinkedUnits = if (tenantVm != null) {
+        val unitsMap by tenantVm.linkedUnits.collectAsStateWithLifecycle()
+        unitsMap
+    } else emptyMap()
     val landlordPropertiesState = if (landlordVm != null) {
         val st by landlordVm.properties.collectAsStateWithLifecycle()
         st
@@ -1197,12 +1240,41 @@ private fun RoleRoutedWorkspace(
         val st by tenantVm.payments.collectAsStateWithLifecycle()
         st
     } else UiState.Success(emptyList())
+    val landlordScannedDocsState = if (landlordVm != null) {
+        val st by landlordVm.scannedDocuments.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val tenantScannedDocsState = if (tenantVm != null) {
+        val st by tenantVm.scannedDocuments.collectAsStateWithLifecycle()
+        st
+    } else UiState.Success(emptyList())
+    val standaloneAccountDocs by remember(documentRepo, uid, collectLandlord, collectTenant) {
+        if (!collectLandlord && !collectTenant) documentRepo.observeAccountVaultDocuments(uid)
+        else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    var standaloneOcrState by remember(uid) { mutableStateOf<ScanOcrUiState>(ScanOcrUiState.Idle) }
+    var standaloneOcrJob by remember(uid) { mutableStateOf<Job?>(null) }
+    var standaloneBusy by remember(uid) { mutableStateOf(false) }
 
     val allMpesaReceipts = (mpesaReceiptsState as? UiState.Success)?.data ?: emptyList()
     val landlordPaymentList = (landlordPaymentsState as? UiState.Success)?.data ?: emptyList()
     val landlordInvoiceList = (landlordInvoicesState as? UiState.Success)?.data ?: emptyList()
     val landlordLeaseList = (landlordLeases as? UiState.Success)?.data ?: emptyList()
     val tenantPaymentList = (tenantPaymentsState as? UiState.Success)?.data ?: emptyList()
+    val landlordScannedDocsList = (landlordScannedDocsState as? UiState.Success)?.data ?: emptyList()
+    val tenantScannedDocsList = (tenantScannedDocsState as? UiState.Success)?.data ?: emptyList()
+    val accountVaultDocCount = remember(
+        activeRole,
+        landlordScannedDocsList,
+        tenantScannedDocsList,
+        standaloneAccountDocs
+    ) {
+        when {
+            collectLandlord -> landlordScannedDocsList.count { it.isAccountVault() }
+            collectTenant -> tenantScannedDocsList.count { it.isAccountVault() }
+            else -> standaloneAccountDocs.size
+        }
+    }
 
     val stagedMpesaEvaluations = remember(allMpesaReceipts, landlordPaymentList, landlordLeaseList, activeRole) {
         if (activeRole == UserRole.LANDLORD || activeRole == UserRole.PROPERTY_MANAGER) {
@@ -1402,7 +1474,9 @@ private fun RoleRoutedWorkspace(
                                                 currentRoute = "portfolio"
                                             }
                                         },
-                                        canCreateProperty = canCreateProperty
+                                        canCreateProperty = canCreateProperty,
+                                        onOpenDocumentScanner = { showGlobalAccountScanner = true },
+                                        onOpenAccountVault = { showGlobalAccountVault = true }
                                     )
                                 }
                                 "portfolio" -> landlordVm?.let { lVm ->
@@ -1512,7 +1586,10 @@ private fun RoleRoutedWorkspace(
                                             exportOrganizations = organizations,
                                             exportPaymentMethods = (paymentMethodsState as? UiState.Success)?.data ?: emptyList(),
                                             exportMpesaReceipts = allMpesaReceipts,
-                                            exportLeases = knownLeases
+                                            exportLeases = knownLeases,
+                                            accountVaultDocCount = accountVaultDocCount,
+                                            onOpenAccountVault = { showGlobalAccountVault = true },
+                                            onOpenAccountScanner = { showGlobalAccountScanner = true }
                                         )
                                     } else {
                                         discoveryVm?.let { dVm ->
@@ -1570,7 +1647,9 @@ private fun RoleRoutedWorkspace(
                                         viewModel = tVm,
                                         currentUser = profile,
                                         openCreateDialogImmediately = triggerTenantNewTicket,
-                                        onConsumeCreateDialogTrigger = { triggerTenantNewTicket = false }
+                                        onConsumeCreateDialogTrigger = { triggerTenantNewTicket = false },
+                                        initialScanPrefill = pendingMaintenanceScanPrefill,
+                                        onConsumeScanPrefill = { pendingMaintenanceScanPrefill = null }
                                     )
                                 }
                                 "discover" -> discoveryVm?.let { dVm ->
@@ -1616,7 +1695,10 @@ private fun RoleRoutedWorkspace(
                                             exportOrganizations = organizations,
                                             exportPaymentMethods = (paymentMethodsState as? UiState.Success)?.data ?: emptyList(),
                                             exportMpesaReceipts = allMpesaReceipts,
-                                            exportLeases = knownLeases
+                                            exportLeases = knownLeases,
+                                            accountVaultDocCount = accountVaultDocCount,
+                                            onOpenAccountVault = { showGlobalAccountVault = true },
+                                            onOpenAccountScanner = { showGlobalAccountScanner = true }
                                         )
                                     } else {
                                         ConversationsScreen(opsViewModel = opsVm, currentUser = profile, knownLeases = knownLeases)
@@ -1665,7 +1747,10 @@ private fun RoleRoutedWorkspace(
                                     exportOrganizations = organizations,
                                     exportPaymentMethods = (paymentMethodsState as? UiState.Success)?.data ?: emptyList(),
                                     exportMpesaReceipts = allMpesaReceipts,
-                                    exportLeases = knownLeases
+                                    exportLeases = knownLeases,
+                                    accountVaultDocCount = accountVaultDocCount,
+                                    onOpenAccountVault = { showGlobalAccountVault = true },
+                                    onOpenAccountScanner = { showGlobalAccountScanner = true }
                                 )
 
                                 "admin_hub" -> adminVm?.let { aVm ->
@@ -1835,6 +1920,20 @@ private fun RoleRoutedWorkspace(
                                     currentRoute = "operations"
                                 }
                             }
+                        ),
+                        DashboardFabAction(
+                            id = "scan_document",
+                            label = "Scan Lease / Receipt",
+                            subtitle = "Digitize documents with ML Kit OCR",
+                            icon = Icons.Filled.DocumentScanner,
+                            onClick = { showGlobalAccountScanner = true }
+                        ),
+                        DashboardFabAction(
+                            id = "open_account_vault",
+                            label = "Account Vault",
+                            subtitle = "View stored leases & receipts",
+                            icon = Icons.Filled.FolderOpen,
+                            onClick = { showGlobalAccountVault = true }
                         )
                     )
                     UserRole.PROPERTY_MANAGER -> listOf(
@@ -1889,6 +1988,20 @@ private fun RoleRoutedWorkspace(
                                     currentRoute = "operations"
                                 }
                             }
+                        ),
+                        DashboardFabAction(
+                            id = "scan_document",
+                            label = "Scan Lease / Receipt",
+                            subtitle = "Digitize documents with ML Kit OCR",
+                            icon = Icons.Filled.DocumentScanner,
+                            onClick = { showGlobalAccountScanner = true }
+                        ),
+                        DashboardFabAction(
+                            id = "open_account_vault",
+                            label = "Account Vault",
+                            subtitle = "View stored leases & receipts",
+                            icon = Icons.Filled.FolderOpen,
+                            onClick = { showGlobalAccountVault = true }
                         )
                     )
                     UserRole.TENANT -> listOf(
@@ -1926,10 +2039,24 @@ private fun RoleRoutedWorkspace(
                         ),
                         DashboardFabAction(
                             id = "scan_qr",
-                            label = "Scan Rent QR",
-                            subtitle = "Auto-fill Paybill or Till details",
+                            label = "Scan Property QR",
+                            subtitle = "Repairs, property hub, or M-Pesa QRs",
                             icon = Icons.Filled.QrCodeScanner,
                             onClick = { showTenantQrScanner = true }
+                        ),
+                        DashboardFabAction(
+                            id = "scan_document",
+                            label = "Scan Lease / Receipt",
+                            subtitle = "ML Kit document scanner & OCR",
+                            icon = Icons.Filled.DocumentScanner,
+                            onClick = { showGlobalAccountScanner = true }
+                        ),
+                        DashboardFabAction(
+                            id = "open_account_vault",
+                            label = "Account Vault",
+                            subtitle = "Personal leases & payment slips",
+                            icon = Icons.Filled.FolderOpen,
+                            onClick = { showGlobalAccountVault = true }
                         ),
                         DashboardFabAction(
                             id = "browse_rentals",
@@ -1963,6 +2090,13 @@ private fun RoleRoutedWorkspace(
                         )
                     )
                     UserRole.ADMIN -> listOf(
+                        DashboardFabAction(
+                            id = "review_kyc_queue",
+                            label = "Review KYC Queue",
+                            subtitle = "Approve ID & ownership scans",
+                            icon = Icons.Filled.Badge,
+                            onClick = { requestedAdminTab = 4 }
+                        ),
                         DashboardFabAction(
                             id = "verify_landlords",
                             label = "Verify Landlords",
@@ -2054,24 +2188,359 @@ private fun RoleRoutedWorkspace(
     if (showTenantQrScanner && activeRole == UserRole.TENANT) {
         QrCodeScannerModal(
             onDismiss = { showTenantQrScanner = false },
-            onQrParsed = { parsedNotice ->
+            onPropertyQrParsed = { parsedPayload ->
+                val candidateLeases = tenantLinkedLeases.ifEmpty { listOfNotNull(tenantActiveLease) }
+                val candidateUnits = if (tenantActiveUnit != null) {
+                    tenantLinkedUnits + (tenantActiveUnit.id to tenantActiveUnit)
+                } else {
+                    tenantLinkedUnits
+                }
+                val resolution = PropertyQrCodeParser.resolveForTenant(
+                    payload = parsedPayload,
+                    leases = candidateLeases,
+                    unitsById = candidateUnits,
+                    invoices = tenantInvoicesList
+                )
                 showTenantQrScanner = false
                 showNotificationsOverlay = false
                 showPaymentMethodsOverlay = false
                 showMpesaReconcileOverlay = false
-                prefilledTenantReceipt = null
-                prefilledTenantQrNotice = parsedNotice
-                currentRoute = "tenant_pay"
-                if (tenantActiveLease == null && knownLeases.isEmpty()) {
-                    appScope.launch {
-                        val accSuffix = parsedNotice.accountReference?.let { " • Acc: $it" }.orEmpty()
-                        snackbarHostState.showSnackbar(
-                            "Scanned ${parsedNotice.channel.displayName} ${parsedNotice.formattedShortcode}$accSuffix. Link an active lease to submit rent payments."
-                        )
+                when {
+                    !resolution.isLinkedPropertyMatch -> {
+                        activePropertyQrResolution = resolution
+                    }
+                    parsedPayload.intent == PropertyQrIntent.MAINTENANCE -> {
+                        pendingMaintenanceScanPrefill = resolution.maintenancePrefill
+                        triggerTenantNewTicket = true
+                        currentRoute = "tenant_repairs"
+                    }
+                    parsedPayload.intent == PropertyQrIntent.PAYMENT -> {
+                        prefilledTenantReceipt = null
+                        if (resolution.resolvedPaymentNotice != null) {
+                            prefilledTenantQrNotice = resolution.resolvedPaymentNotice
+                        } else {
+                            triggerTenantPayRent = true
+                        }
+                        currentRoute = "tenant_pay"
+                    }
+                    else -> {
+                        activePropertyQrResolution = resolution
                     }
                 }
             }
         )
+    }
+
+    activePropertyQrResolution?.let { resolution ->
+        PropertyQrHubDialog(
+            resolution = resolution,
+            onDismiss = { activePropertyQrResolution = null },
+            onSubmitMaintenance = {
+                activePropertyQrResolution = null
+                pendingMaintenanceScanPrefill = resolution.maintenancePrefill
+                triggerTenantNewTicket = true
+                currentRoute = "tenant_repairs"
+            },
+            onOpenPaymentPortal = {
+                activePropertyQrResolution = null
+                prefilledTenantReceipt = null
+                if (resolution.resolvedPaymentNotice != null) {
+                    prefilledTenantQrNotice = resolution.resolvedPaymentNotice
+                } else {
+                    triggerTenantPayRent = true
+                }
+                currentRoute = "tenant_pay"
+            },
+            onRescan = {
+                activePropertyQrResolution = null
+                showTenantQrScanner = true
+            }
+        )
+    }
+
+    if (showGlobalAccountVault) {
+        when {
+            landlordVm != null -> {
+                val unitsList = (landlordUnitsState as? UiState.Success)?.data ?: emptyList()
+                val receiptsState by landlordVm.paymentReceipts.collectAsStateWithLifecycle()
+                val receiptsList = (receiptsState as? UiState.Success)?.data ?: emptyList()
+                val annotationsState by landlordVm.activeDocumentAnnotations.collectAsStateWithLifecycle()
+                val annotationsList = (annotationsState as? UiState.Success)?.data ?: emptyList()
+                val lBusy by landlordVm.busy.collectAsStateWithLifecycle()
+                DocumentVaultDialog(
+                    title = "Account & Portfolio Document Vault",
+                    subtitle = activeOrganization?.name?.let { "$it & Personal Account Storage" } ?: "Personal Account Storage",
+                    documents = landlordScannedDocsList,
+                    canUpload = true,
+                    canDeleteDoc = { doc ->
+                        doc.ownerUid == uid || doc.uploadedByUid == uid || activeRole == UserRole.ADMIN
+                    },
+                    canToggleTenantVisibility = true,
+                    isBusy = lBusy,
+                    onScanNewDocument = { showGlobalAccountScanner = true },
+                    onToggleTenantVisibility = { doc, visible ->
+                        landlordVm.updateScannedDocumentMetadata(doc, doc.title, doc.notes, visible)
+                    },
+                    onDeleteDocument = { doc -> landlordVm.deleteScannedDocument(doc.id) },
+                    onDismiss = { showGlobalAccountVault = false },
+                    leases = landlordLeaseList,
+                    paymentReceipts = receiptsList,
+                    payments = landlordPaymentList,
+                    invoices = landlordInvoiceList,
+                    initialTab = DocumentVaultTab.LEASES,
+                    annotations = annotationsList,
+                    authorUid = uid,
+                    authorName = profile.fullName,
+                    authorRole = activeRole,
+                    onActivePreviewDocChanged = { docId -> landlordVm.setActiveAnnotatedDocument(docId) },
+                    onCreateAnnotation = { annotation -> landlordVm.createDocumentAnnotation(annotation) },
+                    onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, participants ->
+                        landlordVm.updateDocumentAnnotation(existing, noteText, color, excerpt, visibility, participants)
+                    },
+                    onDeleteAnnotation = { annotation -> landlordVm.deleteDocumentAnnotation(annotation.id) },
+                    onBatchMoveAnnotations = { moves -> landlordVm.batchMoveDocumentAnnotations(moves) },
+                    onBatchRecolorAnnotations = { items, color -> landlordVm.batchRecolorDocumentAnnotations(items, color) },
+                    onBatchUpdateAnnotationVisibility = { items, visibility, participants ->
+                        landlordVm.batchUpdateDocumentAnnotationVisibility(items, visibility, participants)
+                    },
+                    onBatchDeleteAnnotations = { items -> landlordVm.batchDeleteDocumentAnnotations(items.map { it.id }) }
+                )
+            }
+            tenantVm != null -> {
+                val receiptsState by tenantVm.paymentReceipts.collectAsStateWithLifecycle()
+                val receiptsList = (receiptsState as? UiState.Success)?.data ?: emptyList()
+                val announcementsState by tenantVm.announcements.collectAsStateWithLifecycle()
+                val announcementsList = (announcementsState as? UiState.Success)?.data ?: emptyList()
+                val annotationsState by tenantVm.activeDocumentAnnotations.collectAsStateWithLifecycle()
+                val annotationsList = (annotationsState as? UiState.Success)?.data ?: emptyList()
+                val tBusy by tenantVm.busy.collectAsStateWithLifecycle()
+                DocumentVaultDialog(
+                    title = "Account & Unit Document Vault",
+                    subtitle = tenantActiveLease?.let { "${it.propertyName} • Unit ${it.unitNumber} & Account Storage" }
+                        ?: "Personal Account Storage",
+                    documents = tenantScannedDocsList,
+                    canUpload = true,
+                    canDeleteDoc = { doc -> doc.uploadedByUid == uid },
+                    canToggleTenantVisibility = false,
+                    isBusy = tBusy,
+                    onScanNewDocument = { showGlobalAccountScanner = true },
+                    onToggleTenantVisibility = { _, _ -> },
+                    onDeleteDocument = { doc -> tenantVm.deleteScannedDocument(doc.id) },
+                    onDismiss = { showGlobalAccountVault = false },
+                    preferPreviewSheet = true,
+                    leases = tenantLinkedLeases.ifEmpty { listOfNotNull(tenantActiveLease) },
+                    paymentReceipts = receiptsList,
+                    payments = tenantPaymentList,
+                    invoices = tenantInvoicesList,
+                    announcements = announcementsList,
+                    initialTab = DocumentVaultTab.LEASES,
+                    annotations = annotationsList,
+                    authorUid = uid,
+                    authorName = profile.fullName,
+                    authorRole = activeRole,
+                    onActivePreviewDocChanged = { docId -> tenantVm.setActiveAnnotatedDocument(docId) },
+                    onCreateAnnotation = { annotation -> tenantVm.createDocumentAnnotation(annotation) },
+                    onUpdateAnnotation = { existing, noteText, color, excerpt, visibility, participants ->
+                        tenantVm.updateDocumentAnnotation(existing, noteText, color, excerpt, visibility, participants)
+                    },
+                    onDeleteAnnotation = { annotation -> tenantVm.deleteDocumentAnnotation(annotation.id) },
+                    onBatchMoveAnnotations = { moves -> tenantVm.batchMoveDocumentAnnotations(moves) },
+                    onBatchRecolorAnnotations = { items, color -> tenantVm.batchRecolorDocumentAnnotations(items, color) },
+                    onBatchUpdateAnnotationVisibility = { items, visibility, participants ->
+                        tenantVm.batchUpdateDocumentAnnotationVisibility(items, visibility, participants)
+                    },
+                    onBatchDeleteAnnotations = { items -> tenantVm.batchDeleteDocumentAnnotations(items.map { it.id }) }
+                )
+            }
+            else -> {
+                DocumentVaultDialog(
+                    title = "Personal Account Document Vault",
+                    subtitle = "Personal Account Storage",
+                    documents = standaloneAccountDocs,
+                    canUpload = true,
+                    canDeleteDoc = { doc -> doc.uploadedByUid == uid || doc.ownerUid == uid },
+                    canToggleTenantVisibility = false,
+                    isBusy = standaloneBusy,
+                    onScanNewDocument = { showGlobalAccountScanner = true },
+                    onToggleTenantVisibility = { _, _ -> },
+                    onDeleteDocument = { doc ->
+                        appScope.launch {
+                            standaloneBusy = true
+                            documentRepo.deleteDocument(doc.id).onFailure { err ->
+                                snackbarHostState.showSnackbar(err.localizedMessage ?: "Failed to delete document.")
+                            }
+                            standaloneBusy = false
+                        }
+                    },
+                    onDismiss = { showGlobalAccountVault = false },
+                    initialTab = DocumentVaultTab.LEASES
+                )
+            }
+        }
+    }
+
+    if (showGlobalAccountScanner) {
+        when {
+            landlordVm != null -> {
+                val unitsList = (landlordUnitsState as? UiState.Success)?.data ?: emptyList()
+                val defaultUnit = unitsList.firstOrNull()
+                val matchedLease = defaultUnit?.let { u ->
+                    landlordLeaseList.firstOrNull { it.unitId == u.id && it.statusEnum() == LeaseStatus.ACTIVE }
+                }
+                val lOcrState by landlordVm.scanOcrState.collectAsStateWithLifecycle()
+                DocumentScannerModal(
+                    unitLabel = defaultUnit?.let { "${it.propertyName} • Unit ${it.unitNumber}" },
+                    tenantLabel = matchedLease?.tenantName,
+                    allowedDocumentTypes = DocumentType.entries,
+                    accountAllowedDocumentTypes = DocumentType.entries,
+                    initialDocumentType = DocumentType.LEASE_AGREEMENT,
+                    allowTenantVisibilityToggle = defaultUnit != null,
+                    initialTenantVisible = false,
+                    allowAccountStorageOption = defaultUnit != null,
+                    defaultStorageScope = DocumentStorageScope.ACCOUNT_VAULT,
+                    scanOcrState = lOcrState,
+                    onExtractWithAi = { bmp, hint -> landlordVm.extractDocumentWithAi(bmp, hint) },
+                    onExtractWithMlKit = { bmps, hint -> landlordVm.extractDocumentWithMlKit(bmps, hint) },
+                    onClearOcr = { landlordVm.clearDocumentOcr() },
+                    onDismiss = { showGlobalAccountScanner = false },
+                    onConfirmScan = { payload: PendingScanPayload ->
+                        landlordVm.uploadScannedDocument(
+                            unit = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else defaultUnit,
+                            lease = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else matchedLease,
+                            documentType = payload.documentType,
+                            title = payload.title,
+                            notes = payload.notes,
+                            filterMode = payload.filterMode,
+                            pageImageRefs = payload.pageImageRefs,
+                            extractedReference = payload.extractedReference,
+                            extractedAmountCents = payload.extractedAmountCents,
+                            extractedDateText = payload.extractedDateText,
+                            extractedSummary = payload.extractedSummary,
+                            aiExtracted = payload.aiExtracted,
+                            ocrSource = payload.ocrSource,
+                            storageScope = payload.storageScope,
+                            tenantVisible = payload.tenantVisible,
+                            uploaderName = profile.fullName,
+                            uploaderRole = activeRole
+                        ) {
+                            showGlobalAccountScanner = false
+                        }
+                    }
+                )
+            }
+            tenantVm != null -> {
+                val hasActiveUnit = tenantActiveUnit != null && tenantActiveLease != null
+                val tOcrState by tenantVm.scanOcrState.collectAsStateWithLifecycle()
+                DocumentScannerModal(
+                    unitLabel = tenantActiveUnit?.let { "${it.propertyName} • Unit ${it.unitNumber}" },
+                    tenantLabel = profile.fullName,
+                    allowedDocumentTypes = if (hasActiveUnit) listOf(DocumentType.PAYMENT_RECEIPT, DocumentType.OTHER) else DocumentType.entries,
+                    accountAllowedDocumentTypes = DocumentType.entries,
+                    initialDocumentType = DocumentType.LEASE_AGREEMENT,
+                    allowTenantVisibilityToggle = false,
+                    initialTenantVisible = true,
+                    allowAccountStorageOption = hasActiveUnit,
+                    defaultStorageScope = DocumentStorageScope.ACCOUNT_VAULT,
+                    scanOcrState = tOcrState,
+                    onExtractWithAi = { bmp, hint -> tenantVm.extractDocumentWithAi(bmp, hint) },
+                    onExtractWithMlKit = { bmps, hint -> tenantVm.extractDocumentWithMlKit(bmps, hint) },
+                    onClearOcr = { tenantVm.clearDocumentOcr() },
+                    onDismiss = { showGlobalAccountScanner = false },
+                    onConfirmScan = { payload: PendingScanPayload ->
+                        tenantVm.uploadScannedDocument(
+                            unit = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else tenantActiveUnit,
+                            lease = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else tenantActiveLease,
+                            documentType = payload.documentType,
+                            title = payload.title,
+                            notes = payload.notes,
+                            filterMode = payload.filterMode,
+                            pageImageRefs = payload.pageImageRefs,
+                            extractedReference = payload.extractedReference,
+                            extractedAmountCents = payload.extractedAmountCents,
+                            extractedDateText = payload.extractedDateText,
+                            extractedSummary = payload.extractedSummary,
+                            aiExtracted = payload.aiExtracted,
+                            ocrSource = payload.ocrSource,
+                            storageScope = payload.storageScope,
+                            uploaderName = profile.fullName
+                        ) {
+                            showGlobalAccountScanner = false
+                        }
+                    }
+                )
+            }
+            else -> {
+                val aiRepo = remember { AiAssistantRepository() }
+                DocumentScannerModal(
+                    unitLabel = null,
+                    tenantLabel = profile.fullName,
+                    allowedDocumentTypes = DocumentType.entries,
+                    accountAllowedDocumentTypes = DocumentType.entries,
+                    initialDocumentType = DocumentType.LEASE_AGREEMENT,
+                    allowTenantVisibilityToggle = false,
+                    allowAccountStorageOption = false,
+                    defaultStorageScope = DocumentStorageScope.ACCOUNT_VAULT,
+                    scanOcrState = standaloneOcrState,
+                    onExtractWithAi = { bmp, hint ->
+                        standaloneOcrJob?.cancel()
+                        standaloneOcrJob = appScope.launch {
+                            standaloneOcrState = ScanOcrUiState.Loading
+                            val res = aiRepo.extractDocumentFields(bmp, hint)
+                            standaloneOcrState = res.fold(
+                                onSuccess = { ScanOcrUiState.Success(it.copy(source = DocumentOcrSource.GEMINI_AI)) },
+                                onFailure = { ScanOcrUiState.Error(it.localizedMessage ?: "AI extraction failed.") }
+                            )
+                        }
+                    },
+                    onExtractWithMlKit = { bmps, hint ->
+                        standaloneOcrJob?.cancel()
+                        standaloneOcrJob = appScope.launch {
+                            standaloneOcrState = ScanOcrUiState.Loading
+                            val res = MlKitDocumentScannerHelper.recognizeTextFromBitmaps(bmps, hint)
+                            standaloneOcrState = res.fold(
+                                onSuccess = { ScanOcrUiState.Success(it.copy(source = DocumentOcrSource.ML_KIT)) },
+                                onFailure = { ScanOcrUiState.Error(it.localizedMessage ?: "On-device OCR failed.") }
+                            )
+                        }
+                    },
+                    onClearOcr = {
+                        standaloneOcrJob?.cancel()
+                        standaloneOcrState = ScanOcrUiState.Idle
+                    },
+                    onDismiss = { showGlobalAccountScanner = false },
+                    onConfirmScan = { payload: PendingScanPayload ->
+                        appScope.launch {
+                            standaloneBusy = true
+                            val res = documentRepo.uploadAccountScannedDocument(
+                                documentType = payload.documentType,
+                                title = payload.title,
+                                notes = payload.notes,
+                                filterMode = payload.filterMode,
+                                pageImageRefs = payload.pageImageRefs,
+                                extractedReference = payload.extractedReference,
+                                extractedAmountCents = payload.extractedAmountCents,
+                                extractedDateText = payload.extractedDateText,
+                                extractedSummary = payload.extractedSummary,
+                                aiExtracted = payload.aiExtracted,
+                                ocrSource = payload.ocrSource,
+                                uploaderName = profile.fullName,
+                                uploaderRole = activeRole
+                            )
+                            standaloneBusy = false
+                            res.fold(
+                                onSuccess = {
+                                    showGlobalAccountScanner = false
+                                    snackbarHostState.showSnackbar("Document saved to your Account Vault")
+                                },
+                                onFailure = { err ->
+                                    snackbarHostState.showSnackbar(err.localizedMessage ?: "Failed to save scanned document.")
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+        }
     }
 }
 

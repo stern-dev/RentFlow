@@ -102,7 +102,8 @@ fun PaymentInstructionCard(
     recipientName: String? = null,
     modifier: Modifier = Modifier,
     title: String = "Lipa na M-Pesa Payment Box",
-    isPreview: Boolean = false
+    isPreview: Boolean = false,
+    paybillVerified: Boolean = false
 ) {
     val instructions = buildList {
         PaymentFormattingUtils.buildPaybillInstructionFromReference(
@@ -122,7 +123,8 @@ fun PaymentInstructionCard(
         instructions = instructions,
         modifier = modifier,
         title = title,
-        isPreview = isPreview
+        isPreview = isPreview,
+        paybillVerified = paybillVerified
     )
 }
 
@@ -137,7 +139,8 @@ fun PaymentInstructionCard(
     instructions: List<FormattedMpesaInstruction>,
     modifier: Modifier = Modifier,
     title: String = "Lipa na M-Pesa Payment Box",
-    isPreview: Boolean = false
+    isPreview: Boolean = false,
+    paybillVerified: Boolean = false
 ) {
     if (instructions.isEmpty()) return
 
@@ -216,6 +219,9 @@ fun PaymentInstructionCard(
                                     color = mpesaAccent,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
+                            }
+                            if (paybillVerified) {
+                                VerifiedPaybillBadge()
                             }
                             if (isPreview) {
                                 Surface(
@@ -799,7 +805,7 @@ private fun MpesaInlineQrCard(
 }
 
 @Composable
-private fun MpesaQrCanvas(
+internal fun MpesaQrCanvas(
     matrix: QrMatrixData,
     moduleColor: Color,
     modifier: Modifier = Modifier

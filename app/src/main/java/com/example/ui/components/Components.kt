@@ -456,22 +456,7 @@ fun AiInsightCard(
             }
 
             if (isLoading && streamingOrFinalText.isNullOrBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    Text(
-                        "Synthesizing KES rent & occupancy signals...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                AiInsightSkeletonContent()
             }
 
             if (!errorText.isNullOrBlank()) {

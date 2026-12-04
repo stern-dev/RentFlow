@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.repository.UserOrgRepository
 import com.example.domain.model.AuditLog
+import com.example.domain.model.KycSubmission
 import com.example.domain.model.Organization
 import com.example.domain.model.ReportedIssue
 import com.example.domain.model.UserProfile
@@ -51,6 +52,16 @@ class AdminViewModel(
         userOrgRepo.observeReportedIssues(currentUserId, isAdmin)
             .asUiState("AdminVM", "Failed to load reported issues")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val kycSubmissions: StateFlow<UiState<List<KycSubmission>>> =
+        if (isAdmin) {
+            userOrgRepo.observeAllKycSubmissionsForAdmin()
+                .asUiState("AdminVM", "Failed to load KYC submissions")
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+        } else {
+            flowOf(UiState.Success(emptyList<KycSubmission>()))
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Success(emptyList()))
+        }
 
     private val _feedback = MutableStateFlow<String?>(null)
     val feedback: StateFlow<String?> = _feedback.asStateFlow()
@@ -111,6 +122,31 @@ class AdminViewModel(
             _feedback.value = res.fold(
                 onSuccess = { "Issue updated to $status" },
                 onFailure = { it.localizedMessage ?: "Failed to update issue" }
+            )
+        }
+    }
+
+    fun reviewKycSubmission(
+        submission: KycSubmission,
+        approve: Boolean,
+        reviewNote: String?,
+        actorName: String = "Administrator",
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = userOrgRepo.reviewKycSubmission(submission, approve, reviewNote, actorName)
+            res.fold(
+                onSuccess = {
+                    _feedback.value = if (approve) {
+                        "${submission.submissionTypeEnum().label} approved for ${submission.applicantName}"
+                    } else {
+                        "${submission.submissionTypeEnum().label} rejected for ${submission.applicantName}"
+                    }
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to review KYC submission"
+                }
             )
         }
     }

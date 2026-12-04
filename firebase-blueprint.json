@@ -20,6 +20,13 @@
         "notifyMaintenance": { "type": "boolean" },
         "notifyAnnouncements": { "type": "boolean" },
         "suspended": { "type": "boolean" },
+        "kycStatus": { "type": "string", "enum": ["UNVERIFIED", "OCR_VERIFIED", "PENDING_ADMIN_REVIEW", "ADMIN_APPROVED", "REJECTED"] },
+        "idOcrMatched": { "type": "boolean" },
+        "idScanDocId": { "type": "string" },
+        "kycSubmittedAtEpochMs": { "type": "integer" },
+        "kycReviewedAtEpochMs": { "type": "integer" },
+        "kycReviewedByUid": { "type": "string" },
+        "kycReviewNote": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -42,6 +49,8 @@
         "verifiedByUid": { "type": "string" },
         "mpesaPaybill": { "type": "string" },
         "mpesaTill": { "type": "string" },
+        "ownershipStatus": { "type": "string", "enum": ["UNVERIFIED", "PENDING_REVIEW", "VERIFIED", "REJECTED"] },
+        "paybillVerified": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -88,6 +97,7 @@
         "mpesaTill": { "type": "string" },
         "mpesaAccountPrefix": { "type": "string" },
         "landlordVerified": { "type": "boolean" },
+        "paybillVerified": { "type": "boolean" },
         "latitude": { "type": "number" },
         "longitude": { "type": "number" },
         "formattedAddress": { "type": "string" },
@@ -127,6 +137,7 @@
         "imageRefs": { "type": "array" },
         "published": { "type": "boolean" },
         "landlordVerified": { "type": "boolean" },
+        "paybillVerified": { "type": "boolean" },
         "mpesaPaybill": { "type": "string" },
         "mpesaTill": { "type": "string" },
         "mpesaAccountPrefix": { "type": "string" },
@@ -163,6 +174,7 @@
         "notes": { "type": "string" },
         "reviewerNotes": { "type": "string" },
         "status": { "type": "string", "enum": ["SUBMITTED", "UNDER_REVIEW", "APPROVED", "REJECTED", "WITHDRAWN"] },
+        "applicantIdVerified": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -221,6 +233,9 @@
         "moveOutNoticeReason": { "type": "string" },
         "moveOutNoticeReviewedAtMs": { "type": "integer" },
         "moveOutNoticeResponseNote": { "type": "string" },
+        "tenantIdVerified": { "type": "boolean" },
+        "landlordIdVerified": { "type": "boolean" },
+        "trustSealDigest": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -393,10 +408,36 @@
         "repairCostCents": { "type": "integer" },
         "imageRefs": { "type": "array" },
         "latestUpdateNote": { "type": "string" },
+        "completedAtEpochMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "propertyId", "propertyName", "unitId", "unitNumber", "ownerUid", "managerUids", "authorizedUids", "tenantUid", "tenantName", "title", "description", "category", "priority", "status", "repairCostCents", "imageRefs", "createdAt", "updatedAt"]
+    },
+    "UnitMaintenanceLog": {
+      "title": "UnitMaintenanceLog",
+      "description": "Privacy-sanitized unit-level maintenance repair log without prior tenant PII, readable by current unit residents and authorized property managers.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "orgId": { "type": "string" },
+        "propertyId": { "type": "string" },
+        "propertyName": { "type": "string" },
+        "unitId": { "type": "string" },
+        "unitNumber": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["PLUMBING", "ELECTRICAL", "WATER_SUPPLY", "DOORS_WINDOWS", "ROOF_LEAK", "GENERAL_REPAIR"] },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+        "status": { "type": "string", "enum": ["SUBMITTED", "UNDER_REVIEW", "ASSIGNED", "IN_PROGRESS", "COMPLETED", "REJECTED"] },
+        "sanitizedSummary": { "type": "string" },
+        "resolutionNote": { "type": "string" },
+        "reportedAtEpochMs": { "type": "integer" },
+        "completedAtEpochMs": { "type": "integer" },
+        "updatedAtEpochMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "orgId", "propertyId", "propertyName", "unitId", "unitNumber", "title", "category", "priority", "status", "sanitizedSummary", "reportedAtEpochMs", "updatedAtEpochMs", "createdAt", "updatedAt"]
     },
     "Conversation": {
       "title": "Conversation",
@@ -708,6 +749,8 @@
         "tenantName": { "type": "string" },
         "paymentId": { "type": "string" },
         "expenseId": { "type": "string" },
+        "storageScope": { "type": "string", "enum": ["UNIT_VAULT", "ACCOUNT_VAULT"] },
+        "ocrSource": { "type": "string", "enum": ["NONE", "ML_KIT", "GEMINI_AI"] },
         "documentType": { "type": "string", "enum": ["LEASE_AGREEMENT", "PAYMENT_RECEIPT", "EXPENSE_RECEIPT", "TENANT_ID_KYC", "OTHER"] },
         "title": { "type": "string" },
         "notes": { "type": "string" },
@@ -721,7 +764,7 @@
         "tenantVisible": { "type": "boolean" },
         "uploadedByUid": { "type": "string" },
         "uploadedByName": { "type": "string" },
-        "uploadedByRole": { "type": "string", "enum": ["LANDLORD", "PROPERTY_MANAGER", "TENANT", "ADMIN"] },
+        "uploadedByRole": { "type": "string", "enum": ["LANDLORD", "PROPERTY_MANAGER", "TENANT", "MAINTENANCE_STAFF", "ADMIN"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -756,6 +799,78 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["documentId", "documentSource", "leaseId", "orgId", "propertyId", "unitId", "authorUid", "authorName", "authorRole", "visibility", "viewerUids", "type", "color", "pageIndex", "normalizedX", "normalizedY", "normalizedWidth", "normalizedHeight", "noteText", "createdAt", "updatedAt"]
+    },
+    "PaymentReceiptPdf": {
+      "title": "PaymentReceiptPdf",
+      "description": "Tamper-evident PDF payment receipt stored on Firestore for paid rent invoices.",
+      "type": "object",
+      "properties": {
+        "receiptNumber": { "type": "string" },
+        "invoiceId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "leaseId": { "type": "string" },
+        "orgId": { "type": "string" },
+        "propertyId": { "type": "string" },
+        "propertyName": { "type": "string" },
+        "unitId": { "type": "string" },
+        "unitNumber": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "managerUids": { "type": "array" },
+        "authorizedUids": { "type": "array" },
+        "tenantUid": { "type": "string" },
+        "tenantName": { "type": "string" },
+        "billingPeriod": { "type": "string" },
+        "paymentId": { "type": "string" },
+        "paymentReferenceCode": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "totalPaidCents": { "type": "integer" },
+        "totalDueCents": { "type": "integer" },
+        "paidAtEpochMs": { "type": "integer" },
+        "generatedAtEpochMs": { "type": "integer" },
+        "generatedByUid": { "type": "string" },
+        "generatedByName": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "pdfDataUri": { "type": "string" },
+        "status": { "type": "string", "enum": ["ISSUED", "VOIDED"] },
+        "voidReason": { "type": "string" },
+        "trustSealDigest": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["receiptNumber", "invoiceId", "invoiceNumber", "leaseId", "orgId", "propertyId", "propertyName", "unitId", "unitNumber", "ownerUid", "managerUids", "authorizedUids", "tenantUid", "tenantName", "billingPeriod", "totalPaidCents", "totalDueCents", "paidAtEpochMs", "generatedAtEpochMs", "generatedByUid", "generatedByName", "fileName", "mimeType", "fileSizeBytes", "pdfDataUri", "status", "createdAt", "updatedAt"]
+    },
+    "KycSubmission": {
+      "title": "KycSubmission",
+      "description": "Identity KYC or landlord ownership/Paybill verification submission reviewed via ML Kit OCR and admin queue.",
+      "type": "object",
+      "properties": {
+        "applicantUid": { "type": "string" },
+        "applicantName": { "type": "string" },
+        "applicantEmail": { "type": "string" },
+        "applicantPhone": { "type": "string" },
+        "submissionType": { "type": "string", "enum": ["IDENTITY_KYC", "LANDLORD_OWNERSHIP_KYC"] },
+        "idNumberMasked": { "type": "string" },
+        "idNumberHash": { "type": "string" },
+        "ocrMatched": { "type": "boolean" },
+        "ocrMatchedCandidate": { "type": "string" },
+        "ocrExtractedText": { "type": "string" },
+        "scanDocId": { "type": "string" },
+        "pageImageRefs": { "type": "array" },
+        "orgId": { "type": "string" },
+        "orgName": { "type": "string" },
+        "ownershipProofCategory": { "type": "string", "enum": ["TITLE_DEED", "RATES_RECEIPT", "UTILITY_BILL", "AGENCY_MANDATE"] },
+        "mpesaShortcode": { "type": "string" },
+        "status": { "type": "string", "enum": ["OCR_VERIFIED", "PENDING_ADMIN_REVIEW", "ADMIN_APPROVED", "REJECTED"] },
+        "submittedAtEpochMs": { "type": "integer" },
+        "reviewedAtEpochMs": { "type": "integer" },
+        "reviewedByUid": { "type": "string" },
+        "reviewNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["applicantUid", "applicantName", "applicantEmail", "applicantPhone", "submissionType", "idNumberMasked", "idNumberHash", "ocrMatched", "scanDocId", "pageImageRefs", "status", "submittedAtEpochMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -794,6 +909,10 @@
     "/units/{unitId}": {
       "schema": { "$ref": "#/entities/RentalUnit" },
       "description": "Rental units belonging to properties."
+    },
+    "/units/{unitId}/maintenance_logs/{logId}": {
+      "schema": { "$ref": "#/entities/UnitMaintenanceLog" },
+      "description": "Anonymized per-unit maintenance history logs without tenant PII."
     },
     "/applications/{appId}": {
       "schema": { "$ref": "#/entities/RentalApplication" },
@@ -866,6 +985,14 @@
     "/document_annotations/{annId}": {
       "schema": { "$ref": "#/entities/DocumentAnnotation" },
       "description": "Tenant highlights and sticky notes associated with specific vault and tenancy documents."
+    },
+    "/payment_receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PaymentReceiptPdf" },
+      "description": "Official tamper-evident PDF receipts generated when invoices reach PAID status."
+    },
+    "/kyc_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/KycSubmission" },
+      "description": "ML Kit KYC identity and landlord ownership/Paybill verification submissions."
     }
   }
 }

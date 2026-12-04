@@ -24,13 +24,11 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      let s = id;
-      return s is string && s.size() >= 1 && s.size() <= 128 && s.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidTimestamp(ts) {
-      let t = ts;
-      return t is timestamp && t <= request.time;
+      return ts is timestamp && ts <= request.time;
     }
 
     function isAdmin() {
@@ -41,8 +39,7 @@ service cloud.firestore {
     }
 
     function isBoundedString(val, minLen, maxLen) {
-      let v = val;
-      return v is string && v.size() >= minLen && v.size() <= maxLen;
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
     function isOptionalString(d, key, maxLen) {
@@ -164,27 +161,32 @@ service cloud.firestore {
     }
 
     // 3. Entity Validation Blueprints
-    function isValidUserProfile(data) {
-      let d = data;
-      return isBoundedString(d.userId, 1, 128) &&
-             isBoundedString(d.fullName, 1, 100) &&
-             isBoundedString(d.email, 3, 150) &&
-             isOptionalString(d, 'phoneNumber', 30) &&
-             isOptionalString(d, 'idNumber', 40) &&
-             isOptionalString(d, 'emergencyContactName', 100) &&
-             isOptionalString(d, 'emergencyContactPhone', 30) &&
-             isOptionalString(d, 'activeOrgId', 128) &&
-             isOptionalString(d, 'lastAcceptedInviteId', 128) &&
-             isStringList(d.roles, 1, 5) &&
+    function isValidUserProfile(d) {
+      return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
+             d.fullName is string && d.fullName.size() >= 1 && d.fullName.size() <= 100 &&
+             d.email is string && d.email.size() >= 3 && d.email.size() <= 150 &&
+             (!('phoneNumber' in d) || (d.phoneNumber is string && d.phoneNumber.size() <= 30)) &&
+             (!('idNumber' in d) || (d.idNumber is string && d.idNumber.size() <= 40)) &&
+             (!('emergencyContactName' in d) || (d.emergencyContactName is string && d.emergencyContactName.size() <= 100)) &&
+             (!('emergencyContactPhone' in d) || (d.emergencyContactPhone is string && d.emergencyContactPhone.size() <= 30)) &&
+             (!('activeOrgId' in d) || (d.activeOrgId is string && d.activeOrgId.size() <= 128)) &&
+             (!('lastAcceptedInviteId' in d) || (d.lastAcceptedInviteId is string && d.lastAcceptedInviteId.size() <= 128)) &&
+             (!('kycStatus' in d) || d.kycStatus in ['UNVERIFIED', 'OCR_VERIFIED', 'PENDING_ADMIN_REVIEW', 'ADMIN_APPROVED', 'REJECTED']) &&
+             (!('idOcrMatched' in d) || d.idOcrMatched is bool) &&
+             (!('idScanDocId' in d) || (d.idScanDocId is string && d.idScanDocId.size() <= 128)) &&
+             (!('kycSubmittedAtEpochMs' in d) || (d.kycSubmittedAtEpochMs is int && d.kycSubmittedAtEpochMs >= 0)) &&
+             (!('kycReviewedAtEpochMs' in d) || (d.kycReviewedAtEpochMs is int && d.kycReviewedAtEpochMs >= 0)) &&
+             (!('kycReviewedByUid' in d) || (d.kycReviewedByUid is string && d.kycReviewedByUid.size() <= 128)) &&
+             (!('kycReviewNote' in d) || (d.kycReviewNote is string && d.kycReviewNote.size() <= 400)) &&
+             d.roles is list && d.roles.size() >= 1 && d.roles.size() <= 5 &&
              d.roles.hasOnly(['LANDLORD', 'PROPERTY_MANAGER', 'TENANT', 'MAINTENANCE_STAFF', 'ADMIN']) &&
-             d.activeRole in ['LANDLORD', 'PROPERTY_MANAGER', 'TENANT', 'MAINTENANCE_STAFF', 'ADMIN'] &&
              d.activeRole in d.roles &&
              d.notifyRentDue is bool &&
              d.notifyMaintenance is bool &&
              d.notifyAnnouncements is bool &&
              d.suspended is bool &&
-             isValidTimestamp(d.createdAt) &&
-             isValidTimestamp(d.updatedAt);
+             d.createdAt is timestamp && d.createdAt <= request.time &&
+             d.updatedAt is timestamp && d.updatedAt <= request.time;
     }
 
     function isValidFcmToken(data) {
@@ -283,18 +285,11 @@ service cloud.firestore {
              isValidTimestamp(d.updatedAt);
     }
 
-    function isValidRoleInviteAcceptance(userId, existingData, incomingData) {
-      let e = existingData;
-      let d = incomingData;
+    function checkRoleInviteAcceptanceDocs(e, d) {
       let invPath = /databases/$(database)/documents/role_invites/$(d.lastAcceptedInviteId);
       let inv = exists(invPath) ? get(invPath).data : null;
       let invAfter = getAfter(invPath).data;
-      return isVerifiedEmail() &&
-             request.auth.uid == userId &&
-             e.suspended == false &&
-             'lastAcceptedInviteId' in d &&
-             isValidId(d.lastAcceptedInviteId) &&
-             inv != null &&
+      return inv != null &&
              inv.status == 'PENDING' &&
              inv.inviteeEmail == tokenEmailLower() &&
              orgActive(inv.orgId) &&
@@ -307,22 +302,24 @@ service cloud.firestore {
              (
                (inv.role in e.roles && d.roles == e.roles) ||
                (d.roles.hasAll(e.roles) && d.roles.size() == e.roles.size() + 1 && inv.role in d.roles)
-             ) &&
-             d.diff(e).affectedKeys().hasOnly(['roles', 'activeRole', 'activeOrgId', 'lastAcceptedInviteId', 'updatedAt']);
+             );
     }
 
-    function isInviteeJoiningOrg(orgId, existingData, incomingData) {
-      let e = existingData;
-      let d = incomingData;
-      let userAfter = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function isValidRoleInviteAcceptance(userId, e, d) {
+      return isVerifiedEmail() &&
+             request.auth.uid == userId &&
+             e.suspended == false &&
+             'lastAcceptedInviteId' in d &&
+             isValidId(d.lastAcceptedInviteId) &&
+             d.diff(e).affectedKeys().hasOnly(['roles', 'activeRole', 'activeOrgId', 'lastAcceptedInviteId', 'updatedAt']) &&
+             checkRoleInviteAcceptanceDocs(e, d);
+    }
+
+    function checkInviteeJoinDocs(orgId, e, d, userAfter) {
       let invPath = /databases/$(database)/documents/role_invites/$(userAfter.lastAcceptedInviteId);
       let inv = exists(invPath) ? get(invPath).data : null;
       let invAfter = getAfter(invPath).data;
-      return isActiveAccount() &&
-             e.suspended == false &&
-             'lastAcceptedInviteId' in userAfter &&
-             isValidId(userAfter.lastAcceptedInviteId) &&
-             inv != null &&
+      return inv != null &&
              inv.orgId == orgId &&
              inv.status == 'PENDING' &&
              invAfter.status == 'ACCEPTED' &&
@@ -330,8 +327,17 @@ service cloud.firestore {
              d.suspended == e.suspended &&
              d.memberUids.hasAll(e.memberUids) &&
              request.auth.uid in d.memberUids &&
-             d.memberUids.size() <= e.memberUids.size() + 1 &&
-             d.diff(e).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
+             d.memberUids.size() <= e.memberUids.size() + 1;
+    }
+
+    function isInviteeJoiningOrg(orgId, e, d) {
+      let userAfter = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return isActiveAccount() &&
+             e.suspended == false &&
+             'lastAcceptedInviteId' in userAfter &&
+             isValidId(userAfter.lastAcceptedInviteId) &&
+             d.diff(e).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+             checkInviteeJoinDocs(orgId, e, d, userAfter);
     }
 
     function isValidOrganization(data) {
@@ -348,6 +354,8 @@ service cloud.firestore {
              isOptionalString(d, 'verifiedByUid', 128) &&
              isOptionalString(d, 'mpesaPaybill', 20) &&
              isOptionalString(d, 'mpesaTill', 20) &&
+             (!('ownershipStatus' in d) || d.ownershipStatus in ['UNVERIFIED', 'PENDING_REVIEW', 'VERIFIED', 'REJECTED']) &&
+             isOptionalBool(d, 'paybillVerified') &&
              isValidTimestamp(d.createdAt) &&
              isValidTimestamp(d.updatedAt);
     }
@@ -375,6 +383,7 @@ service cloud.firestore {
              d.totalUnitsCount is int && d.totalUnitsCount >= 0 && d.totalUnitsCount <= 10000 &&
              d.occupiedUnitsCount is int && d.occupiedUnitsCount >= 0 && d.occupiedUnitsCount <= 10000 &&
              isOptionalBool(d, 'landlordVerified') &&
+             isOptionalBool(d, 'paybillVerified') &&
              isOptionalString(d, 'mpesaPaybill', 20) &&
              isOptionalString(d, 'mpesaTill', 20) &&
              isOptionalString(d, 'mpesaAccountPrefix', 24) &&
@@ -412,6 +421,7 @@ service cloud.firestore {
              isOptionalString(d, 'currentTenantUid', 128) &&
              isOptionalString(d, 'currentLeaseId', 128) &&
              isOptionalBool(d, 'landlordVerified') &&
+             isOptionalBool(d, 'paybillVerified') &&
              isOptionalString(d, 'mpesaPaybill', 20) &&
              isOptionalString(d, 'mpesaTill', 20) &&
              isOptionalString(d, 'mpesaAccountPrefix', 24) &&
@@ -444,6 +454,7 @@ service cloud.firestore {
              isOptionalString(d, 'notes', 800) &&
              isOptionalString(d, 'reviewerNotes', 800) &&
              d.status in ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'WITHDRAWN'] &&
+             isOptionalBool(d, 'applicantIdVerified') &&
              isValidTimestamp(d.createdAt) &&
              isValidTimestamp(d.updatedAt);
     }
@@ -516,6 +527,9 @@ service cloud.firestore {
              (!('landlordSignature' in d) || isValidDigitalSignature(d.landlordSignature)) &&
              (!('tenantSignature' in d) || isValidDigitalSignature(d.tenantSignature)) &&
              (!('signedChecklistId' in d) || (d.signedChecklistId is string && d.signedChecklistId.size() <= 128)) &&
+             isOptionalBool(d, 'tenantIdVerified') &&
+             isOptionalBool(d, 'landlordIdVerified') &&
+             isOptionalString(d, 'trustSealDigest', 80) &&
              isValidLeaseAutomationFields(d) &&
              d.createdAt is timestamp && d.createdAt <= request.time &&
              d.updatedAt is timestamp && d.updatedAt <= request.time;
@@ -674,6 +688,29 @@ service cloud.firestore {
              d.repairCostCents is int && d.repairCostCents >= 0 && d.repairCostCents <= 1000000000 &&
              isStringList(d.imageRefs, 0, 4) &&
              isOptionalString(d, 'latestUpdateNote', 500) &&
+             (!('completedAtEpochMs' in d) || (d.completedAtEpochMs is int && d.completedAtEpochMs >= 0 && d.completedAtEpochMs <= 4102444800000)) &&
+             isValidTimestamp(d.createdAt) &&
+             isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidUnitMaintenanceLog(data, unitId, logId) {
+      let d = data;
+      return d.keys().hasOnly(['requestId', 'orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'title', 'category', 'priority', 'status', 'sanitizedSummary', 'resolutionNote', 'reportedAtEpochMs', 'completedAtEpochMs', 'updatedAtEpochMs', 'createdAt', 'updatedAt']) &&
+             d.requestId == logId &&
+             d.unitId == unitId &&
+             isBoundedString(d.orgId, 1, 128) &&
+             isBoundedString(d.propertyId, 1, 128) &&
+             isBoundedString(d.propertyName, 1, 120) &&
+             isBoundedString(d.unitNumber, 1, 40) &&
+             isBoundedString(d.title, 2, 140) &&
+             d.category in ['PLUMBING', 'ELECTRICAL', 'WATER_SUPPLY', 'DOORS_WINDOWS', 'ROOF_LEAK', 'GENERAL_REPAIR'] &&
+             d.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+             d.status in ['SUBMITTED', 'UNDER_REVIEW', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED', 'REJECTED'] &&
+             isBoundedString(d.sanitizedSummary, 2, 1000) &&
+             isOptionalString(d, 'resolutionNote', 500) &&
+             d.reportedAtEpochMs is int && d.reportedAtEpochMs >= 0 && d.reportedAtEpochMs <= 4102444800000 &&
+             (!('completedAtEpochMs' in d) || (d.completedAtEpochMs is int && d.completedAtEpochMs >= 0 && d.completedAtEpochMs <= 4102444800000)) &&
+             d.updatedAtEpochMs is int && d.updatedAtEpochMs >= 0 && d.updatedAtEpochMs <= 4102444800000 &&
              isValidTimestamp(d.createdAt) &&
              isValidTimestamp(d.updatedAt);
     }
@@ -928,8 +965,6 @@ service cloud.firestore {
                      isActiveOrgMember(e.orgId) &&
                      e.status in ['DRAFT', 'PENDING_TENANT_REVIEW', 'DISPUTED'] &&
                      d.status in ['DRAFT', 'PENDING_TENANT_REVIEW'] &&
-                     d.managerUids == e.managerUids &&
-                     d.authorizedUids == e.authorizedUids &&
                      !('acknowledgedAtEpochMs' in d) &&
                      !('acknowledgedByUid' in d) &&
                      changed.hasOnly(['inspectionDateEpochMs', 'waterMeterReading', 'electricityMeterReading', 'keysHandedOverCount', 'items', 'imageRefs', 'landlordNotes', 'status', 'updatedAt'])
@@ -1127,8 +1162,6 @@ service cloud.firestore {
                      isActiveOrgMember(e.orgId) &&
                      e.status in ['DRAFT', 'ISSUED', 'DISPUTED', 'APPROVED'] &&
                      d.status in ['DRAFT', 'ISSUED', 'SETTLED'] &&
-                     d.managerUids == e.managerUids &&
-                     d.authorizedUids == e.authorizedUids &&
                      changed.hasOnly(['depositHeldCents', 'arrearsIncludedCents', 'creditAppliedCents', 'deductions', 'deductionsTotalCents', 'netRefundCents', 'balanceOwedCents', 'moveOutDateEpochMs', 'waterMeterFinal', 'electricityMeterFinal', 'keysReturnedCount', 'imageRefs', 'landlordNotes', 'status', 'refundMethod', 'refundReferenceCode', 'settledAtEpochMs', 'settledByUid', 'updatedAt']) &&
                      (
                        (
@@ -1182,12 +1215,13 @@ service cloud.firestore {
                  o != null &&
                  o.suspended == false &&
                  (!('landlordVerified' in d) || d.landlordVerified == false || o.get('verified', false) == true) &&
+                 (!('paybillVerified' in d) || d.paybillVerified == false || o.get('paybillVerified', false) == true) &&
                  (
                    (
                      'LANDLORD' in u.roles &&
                      e.ownerUid == uid &&
                      o.ownerUid == uid &&
-                     changed.hasOnly(['name', 'category', 'city', 'county', 'neighborhood', 'addressLine', 'description', 'waterMeterNumber', 'electricityMeterNumber', 'notes', 'imageRefs', 'managerUids', 'authorizedUids', 'archived', 'hasPublishedUnits', 'totalUnitsCount', 'occupiedUnitsCount', 'landlordVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'placeId', 'locationVerified', 'updatedAt'])
+                     changed.hasOnly(['name', 'category', 'city', 'county', 'neighborhood', 'addressLine', 'description', 'waterMeterNumber', 'electricityMeterNumber', 'notes', 'imageRefs', 'managerUids', 'authorizedUids', 'archived', 'hasPublishedUnits', 'totalUnitsCount', 'occupiedUnitsCount', 'landlordVerified', 'paybillVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'placeId', 'locationVerified', 'updatedAt'])
                    ) ||
                    (
                      u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) &&
@@ -1222,12 +1256,13 @@ service cloud.firestore {
                  o != null &&
                  o.suspended == false &&
                  (!('landlordVerified' in d) || d.landlordVerified == false || o.get('verified', false) == true) &&
+                 (!('paybillVerified' in d) || d.paybillVerified == false || o.get('paybillVerified', false) == true) &&
                  (
                    (
                      'LANDLORD' in u.roles &&
                      e.ownerUid == uid &&
                      o.ownerUid == uid &&
-                     changed.hasOnly(['unitNumber', 'unitType', 'rentCents', 'depositCents', 'status', 'amenities', 'description', 'imageRefs', 'published', 'currentTenantUid', 'currentLeaseId', 'managerUids', 'authorizedUids', 'propertyName', 'propertyCity', 'propertyCategory', 'landlordVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'locationVerified', 'updatedAt'])
+                     changed.hasOnly(['unitNumber', 'unitType', 'rentCents', 'depositCents', 'status', 'amenities', 'description', 'imageRefs', 'published', 'currentTenantUid', 'currentLeaseId', 'managerUids', 'authorizedUids', 'propertyName', 'propertyCity', 'propertyCategory', 'landlordVerified', 'paybillVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'locationVerified', 'updatedAt'])
                    ) ||
                    (
                      u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) &&
@@ -1257,14 +1292,6 @@ service cloud.firestore {
              (
                isAdmin() ||
                (
-                 d.unitId == e.unitId &&
-                 d.propertyId == e.propertyId &&
-                 d.orgId == e.orgId &&
-                 d.ownerUid == e.ownerUid &&
-                 d.applicantUid == e.applicantUid &&
-                 d.managerUids == e.managerUids &&
-                 d.authorizedUids == e.authorizedUids &&
-                 d.createdAt == e.createdAt &&
                  isVerifiedEmail() &&
                  isActiveUserDoc(u) &&
                  (
@@ -1311,6 +1338,7 @@ service cloud.firestore {
              d.termsSummary is string && d.termsSummary.size() <= 1500 &&
              (!('terminationNotice' in d) || (d.terminationNotice is string && d.terminationNotice.size() <= 800)) &&
              (!('signedChecklistId' in d) || (d.signedChecklistId is string && d.signedChecklistId.size() <= 128)) &&
+             isOptionalString(d, 'trustSealDigest', 80) &&
              isValidLeaseAutomationFields(d) &&
              d.updatedAt is timestamp && d.updatedAt <= request.time;
     }
@@ -1343,7 +1371,7 @@ service cloud.firestore {
                  (o.ownerUid == uid || uid in o.memberUids)
                )
              ) &&
-             d.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'tenantPhone', 'rentCents', 'depositCents', 'startDateEpochMs', 'endDateEpochMs', 'dueDayOfMonth', 'status', 'creditBalanceCents', 'termsSummary', 'terminationNotice', 'landlordSignature', 'tenantSignature', 'signedChecklistId', 'renewalMode', 'renewalLeadDays', 'renewalDurationMonths', 'escalationType', 'escalationPercent', 'escalationFixedCents', 'gracePeriodDays', 'lateFeePercent', 'lateFeeEnabled', 'renewalOfferStatus', 'offeredRentCents', 'offeredEndDateEpochMs', 'renewalOfferedAtEpochMs', 'renewalRespondedAtEpochMs', 'renewalResponseNote', 'lastRenewalProcessedForEndMs', 'noticePeriodDays', 'autoBillingEnabled', 'billingLeadDays', 'moveOutNoticeStatus', 'requestedMoveOutEpochMs', 'moveOutNoticeSubmittedAtMs', 'moveOutNoticeReason', 'moveOutNoticeReviewedAtMs', 'moveOutNoticeResponseNote', 'createdAt', 'updatedAt']) &&
+             d.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'tenantPhone', 'rentCents', 'depositCents', 'startDateEpochMs', 'endDateEpochMs', 'dueDayOfMonth', 'status', 'creditBalanceCents', 'termsSummary', 'terminationNotice', 'landlordSignature', 'tenantSignature', 'signedChecklistId', 'renewalMode', 'renewalLeadDays', 'renewalDurationMonths', 'escalationType', 'escalationPercent', 'escalationFixedCents', 'gracePeriodDays', 'lateFeePercent', 'lateFeeEnabled', 'renewalOfferStatus', 'offeredRentCents', 'offeredEndDateEpochMs', 'renewalOfferedAtEpochMs', 'renewalRespondedAtEpochMs', 'renewalResponseNote', 'lastRenewalProcessedForEndMs', 'noticePeriodDays', 'autoBillingEnabled', 'billingLeadDays', 'moveOutNoticeStatus', 'requestedMoveOutEpochMs', 'moveOutNoticeSubmittedAtMs', 'moveOutNoticeReason', 'moveOutNoticeReviewedAtMs', 'moveOutNoticeResponseNote', 'tenantIdVerified', 'landlordIdVerified', 'trustSealDigest', 'createdAt', 'updatedAt']) &&
              (!('landlordSignature' in d) || isAdmin() || (d.landlordSignature.signerUid == uid && d.landlordSignature.signerRole in ['LANDLORD', 'PROPERTY_MANAGER', 'ADMIN'] && d.landlordSignature.coversLeaseReport == true)) &&
              exists(unitPath) &&
              unitMatchesLease(get(unitPath).data, d, uid) &&
@@ -1362,12 +1390,12 @@ service cloud.firestore {
                  'LANDLORD' in u.roles &&
                  e.ownerUid == uid &&
                  o.ownerUid == uid &&
-                 changed.hasOnly(['rentCents', 'depositCents', 'startDateEpochMs', 'endDateEpochMs', 'dueDayOfMonth', 'status', 'creditBalanceCents', 'termsSummary', 'terminationNotice', 'managerUids', 'authorizedUids', 'landlordSignature', 'signedChecklistId', 'renewalMode', 'renewalLeadDays', 'renewalDurationMonths', 'escalationType', 'escalationPercent', 'escalationFixedCents', 'gracePeriodDays', 'lateFeePercent', 'lateFeeEnabled', 'renewalOfferStatus', 'offeredRentCents', 'offeredEndDateEpochMs', 'renewalOfferedAtEpochMs', 'renewalRespondedAtEpochMs', 'renewalResponseNote', 'lastRenewalProcessedForEndMs', 'noticePeriodDays', 'autoBillingEnabled', 'billingLeadDays', 'moveOutNoticeStatus', 'requestedMoveOutEpochMs', 'moveOutNoticeSubmittedAtMs', 'moveOutNoticeReason', 'moveOutNoticeReviewedAtMs', 'moveOutNoticeResponseNote', 'updatedAt'])
+                 changed.hasOnly(['rentCents', 'depositCents', 'startDateEpochMs', 'endDateEpochMs', 'dueDayOfMonth', 'status', 'creditBalanceCents', 'termsSummary', 'terminationNotice', 'managerUids', 'authorizedUids', 'landlordSignature', 'signedChecklistId', 'renewalMode', 'renewalLeadDays', 'renewalDurationMonths', 'escalationType', 'escalationPercent', 'escalationFixedCents', 'gracePeriodDays', 'lateFeePercent', 'lateFeeEnabled', 'renewalOfferStatus', 'offeredRentCents', 'offeredEndDateEpochMs', 'renewalOfferedAtEpochMs', 'renewalRespondedAtEpochMs', 'renewalResponseNote', 'lastRenewalProcessedForEndMs', 'noticePeriodDays', 'autoBillingEnabled', 'billingLeadDays', 'moveOutNoticeStatus', 'requestedMoveOutEpochMs', 'moveOutNoticeSubmittedAtMs', 'moveOutNoticeReason', 'moveOutNoticeReviewedAtMs', 'moveOutNoticeResponseNote', 'trustSealDigest', 'updatedAt'])
                ) ||
                (
                  (o.ownerUid == uid || uid in o.memberUids) &&
                  d.status in ['ACTIVE', 'EXPIRED', 'RENEWED'] &&
-                 changed.hasOnly(['startDateEpochMs', 'endDateEpochMs', 'dueDayOfMonth', 'status', 'creditBalanceCents', 'termsSummary', 'landlordSignature', 'signedChecklistId', 'renewalMode', 'renewalLeadDays', 'renewalDurationMonths', 'renewalOfferStatus', 'offeredRentCents', 'offeredEndDateEpochMs', 'renewalOfferedAtEpochMs', 'lastRenewalProcessedForEndMs', 'moveOutNoticeStatus', 'requestedMoveOutEpochMs', 'moveOutNoticeReviewedAtMs', 'moveOutNoticeResponseNote', 'updatedAt'])
+                 changed.hasOnly(['startDateEpochMs', 'endDateEpochMs', 'dueDayOfMonth', 'status', 'creditBalanceCents', 'termsSummary', 'landlordSignature', 'signedChecklistId', 'renewalMode', 'renewalLeadDays', 'renewalDurationMonths', 'renewalOfferStatus', 'offeredRentCents', 'offeredEndDateEpochMs', 'renewalOfferedAtEpochMs', 'lastRenewalProcessedForEndMs', 'moveOutNoticeStatus', 'requestedMoveOutEpochMs', 'moveOutNoticeReviewedAtMs', 'moveOutNoticeResponseNote', 'trustSealDigest', 'updatedAt'])
                )
              ) &&
              sigOk &&
@@ -1385,7 +1413,8 @@ service cloud.firestore {
                  'tenantSignature' in d &&
                  'signedChecklistId' in d &&
                  isValidId(d.signedChecklistId) &&
-                 changed.hasOnly(['tenantSignature', 'signedChecklistId', 'updatedAt']) &&
+                 changed.hasOnly(['tenantSignature', 'signedChecklistId', 'trustSealDigest', 'updatedAt']) &&
+                 isOptionalString(d, 'trustSealDigest', 80) &&
                  isValidDigitalSignature(d.tenantSignature) &&
                  d.tenantSignature.signerUid == uid &&
                  d.tenantSignature.signerRole == 'TENANT' &&
@@ -1408,7 +1437,8 @@ service cloud.firestore {
                      d.rentCents == e.offeredRentCents &&
                      d.endDateEpochMs == e.offeredEndDateEpochMs &&
                      d.status == 'ACTIVE' &&
-                     changed.hasOnly(['renewalOfferStatus', 'renewalRespondedAtEpochMs', 'renewalResponseNote', 'rentCents', 'endDateEpochMs', 'updatedAt'])
+                     isOptionalString(d, 'trustSealDigest', 80) &&
+                     changed.hasOnly(['renewalOfferStatus', 'renewalRespondedAtEpochMs', 'renewalResponseNote', 'rentCents', 'endDateEpochMs', 'trustSealDigest', 'updatedAt'])
                    ) ||
                    (
                      d.renewalOfferStatus == 'DECLINED' &&
@@ -1566,7 +1596,6 @@ service cloud.firestore {
              isValidId(scheduleId) &&
              isValidRecurringInvoice(d) &&
              scheduleId == d.leaseId &&
-             d.keys().hasAll(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'leaseId', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'amountCents', 'recurringExtraCents', 'billingDayOfMonth', 'leadDays', 'nextBillingEpochMs', 'scheduleStatus', 'issueMode', 'createdAt', 'updatedAt']) &&
              d.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'leaseId', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'amountCents', 'recurringExtraCents', 'recurringExtraNote', 'billingDayOfMonth', 'leadDays', 'nextBillingEpochMs', 'lastBilledPeriod', 'lastInvoiceId', 'lastBilledAtEpochMs', 'scheduleStatus', 'issueMode', 'createdAt', 'updatedAt']) &&
              l != null &&
              l.orgId == d.orgId &&
@@ -1638,7 +1667,6 @@ service cloud.firestore {
              d.recordedByUid == uid &&
              o != null &&
              o.suspended == false &&
-             d.keys().hasAll(['referenceCode', 'leaseId', 'orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'amountCents', 'method', 'simulatedCheckout', 'paymentDateEpochMs', 'status', 'recordedByUid', 'createdAt', 'updatedAt']) &&
              d.keys().hasOnly(['referenceCode', 'leaseId', 'invoiceId', 'orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'amountCents', 'method', 'paymentMethodId', 'paymentChannelType', 'paymentShortcode', 'simulatedCheckout', 'paymentDateEpochMs', 'status', 'recordedByUid', 'verifiedByUid', 'verificationNotes', 'reversalReason', 'allocationsSummary', 'receiptNumber', 'verificationSource', 'matchedReceiptId', 'createdAt', 'updatedAt']) &&
              lease != null &&
              lease.orgId == d.orgId &&
@@ -1673,19 +1701,6 @@ service cloud.firestore {
              (
                isAdmin() ||
                (
-                 d.referenceCode == e.referenceCode &&
-                 d.leaseId == e.leaseId &&
-                 d.orgId == e.orgId &&
-                 d.propertyId == e.propertyId &&
-                 d.unitId == e.unitId &&
-                 d.ownerUid == e.ownerUid &&
-                 d.tenantUid == e.tenantUid &&
-                 d.amountCents == e.amountCents &&
-                 d.method == e.method &&
-                 d.recordedByUid == e.recordedByUid &&
-                 d.managerUids == e.managerUids &&
-                 d.authorizedUids == e.authorizedUids &&
-                 d.createdAt == e.createdAt &&
                  isVerifiedEmail() &&
                  isActiveUserDoc(u) &&
                  o != null &&
@@ -1730,13 +1745,6 @@ service cloud.firestore {
                  o != null &&
                  o.suspended == false &&
                  (o.ownerUid == uid || uid in o.memberUids) &&
-                 d.orgId == e.orgId &&
-                 d.propertyId == e.propertyId &&
-                 d.ownerUid == e.ownerUid &&
-                 d.recordedByUid == e.recordedByUid &&
-                 d.managerUids == e.managerUids &&
-                 d.authorizedUids == e.authorizedUids &&
-                 d.createdAt == e.createdAt &&
                  d.diff(e).affectedKeys().hasOnly(['category', 'title', 'description', 'amountCents', 'expenseDateEpochMs', 'documentRef', 'updatedAt'])
                )
              );
@@ -1754,8 +1762,7 @@ service cloud.firestore {
              d.status == 'SUBMITTED' &&
              o != null &&
              o.suspended == false &&
-             d.keys().hasAll(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'title', 'description', 'category', 'priority', 'status', 'repairCostCents', 'imageRefs', 'createdAt', 'updatedAt']) &&
-             d.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'assignedStaffUid', 'assignedStaffName', 'title', 'description', 'category', 'priority', 'status', 'repairCostCents', 'imageRefs', 'latestUpdateNote', 'createdAt', 'updatedAt']) &&
+             d.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'assignedStaffUid', 'assignedStaffName', 'title', 'description', 'category', 'priority', 'status', 'repairCostCents', 'imageRefs', 'latestUpdateNote', 'completedAtEpochMs', 'createdAt', 'updatedAt']) &&
              unit != null &&
              unit.orgId == d.orgId &&
              unit.propertyId == d.propertyId &&
@@ -1787,17 +1794,6 @@ service cloud.firestore {
              (
                isAdmin() ||
                (
-                 d.orgId == e.orgId &&
-                 d.propertyId == e.propertyId &&
-                 d.unitId == e.unitId &&
-                 d.ownerUid == e.ownerUid &&
-                 d.tenantUid == e.tenantUid &&
-                 d.managerUids == e.managerUids &&
-                 d.authorizedUids == e.authorizedUids &&
-                 d.title == e.title &&
-                 d.category == e.category &&
-                 d.priority == e.priority &&
-                 d.createdAt == e.createdAt &&
                  isVerifiedEmail() &&
                  isActiveUserDoc(u) &&
                  (
@@ -1805,7 +1801,6 @@ service cloud.firestore {
                      'TENANT' in u.roles &&
                      e.tenantUid == uid &&
                      !(e.status in ['COMPLETED', 'REJECTED']) &&
-                     d.status == e.status &&
                      changed.hasOnly(['description', 'imageRefs', 'latestUpdateNote', 'updatedAt'])
                    ) ||
                    (
@@ -1815,7 +1810,7 @@ service cloud.firestore {
                      o.suspended == false &&
                      !(e.status in ['COMPLETED', 'REJECTED']) &&
                      d.status in ['IN_PROGRESS', 'COMPLETED'] &&
-                     changed.hasOnly(['status', 'repairCostCents', 'latestUpdateNote', 'updatedAt'])
+                     changed.hasOnly(['status', 'repairCostCents', 'latestUpdateNote', 'completedAtEpochMs', 'updatedAt'])
                    ) ||
                    (
                      u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) &&
@@ -1823,7 +1818,103 @@ service cloud.firestore {
                      o != null &&
                      o.suspended == false &&
                      (o.ownerUid == uid || uid in o.memberUids) &&
-                     changed.hasOnly(['assignedStaffUid', 'assignedStaffName', 'status', 'repairCostCents', 'latestUpdateNote', 'updatedAt'])
+                     changed.hasOnly(['assignedStaffUid', 'assignedStaffName', 'status', 'repairCostCents', 'latestUpdateNote', 'completedAtEpochMs', 'updatedAt'])
+                   )
+                 )
+               )
+             );
+    }
+
+    function canReadUnitMaintenanceLog(unitId) {
+      let unitPath = /databases/$(database)/documents/units/$(unitId);
+      let unit = exists(unitPath) ? get(unitPath).data : null;
+      let u = loadActiveUser();
+      let uid = request.auth.uid;
+      return isAdmin() ||
+             (
+               isVerifiedEmail() &&
+               isActiveUserDoc(u) &&
+               unit != null &&
+               (
+                 ('TENANT' in u.roles && unit.get('currentTenantUid', '') == uid) ||
+                 (u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) && uid in unit.authorizedUids && isOrgMember(unit.orgId))
+               )
+             );
+    }
+
+    function canCreateUnitMaintenanceLog(unitId, logId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let unitPath = /databases/$(database)/documents/units/$(unitId);
+      let unit = exists(unitPath) ? get(unitPath).data : null;
+      let reqPath = /databases/$(database)/documents/maintenance_requests/$(logId);
+      let reqExists = existsAfter(reqPath);
+      let linkedReq = reqExists ? getAfter(reqPath).data : null;
+      return isValidId(unitId) &&
+             isValidId(logId) &&
+             isValidUnitMaintenanceLog(d, unitId, logId) &&
+             unit != null &&
+             unit.orgId == d.orgId &&
+             unit.propertyId == d.propertyId &&
+             linkedReq != null &&
+             linkedReq.unitId == unitId &&
+             linkedReq.orgId == unit.orgId &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 (
+                   ('TENANT' in u.roles && unit.get('currentTenantUid', '') == uid && linkedReq.tenantUid == uid) ||
+                   (u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) && uid in unit.authorizedUids && isActiveOrgMember(unit.orgId)) ||
+                   ('MAINTENANCE_STAFF' in u.roles && linkedReq.get('assignedStaffUid', '') == uid && isActiveOrgMember(unit.orgId))
+                 )
+               )
+             );
+    }
+
+    function canUpdateUnitMaintenanceLog(unitId, logId) {
+      let d = request.resource.data;
+      let e = resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let unitPath = /databases/$(database)/documents/units/$(unitId);
+      let unit = exists(unitPath) ? get(unitPath).data : null;
+      let reqPath = /databases/$(database)/documents/maintenance_requests/$(logId);
+      let changed = d.diff(e).affectedKeys();
+      return isValidId(unitId) &&
+             isValidId(logId) &&
+             isValidUnitMaintenanceLog(d, unitId, logId) &&
+             (
+               isAdmin() ||
+               (
+                 unit != null &&
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 (
+                   (
+                     'TENANT' in u.roles &&
+                     unit.get('currentTenantUid', '') == uid &&
+                     exists(reqPath) &&
+                     get(reqPath).data.tenantUid == uid &&
+                     !(e.status in ['COMPLETED', 'REJECTED']) &&
+                     changed.hasOnly(['sanitizedSummary', 'resolutionNote', 'updatedAtEpochMs', 'updatedAt'])
+                   ) ||
+                   (
+                     u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) &&
+                     uid in unit.authorizedUids &&
+                     isActiveOrgMember(unit.orgId) &&
+                     changed.hasOnly(['title', 'category', 'priority', 'status', 'sanitizedSummary', 'resolutionNote', 'completedAtEpochMs', 'updatedAtEpochMs', 'updatedAt'])
+                   ) ||
+                   (
+                     'MAINTENANCE_STAFF' in u.roles &&
+                     exists(reqPath) &&
+                     get(reqPath).data.assignedStaffUid == uid &&
+                     isActiveOrgMember(unit.orgId) &&
+                     !(e.status in ['COMPLETED', 'REJECTED']) &&
+                     d.status in ['IN_PROGRESS', 'COMPLETED'] &&
+                     changed.hasOnly(['status', 'resolutionNote', 'completedAtEpochMs', 'updatedAtEpochMs', 'updatedAt'])
                    )
                  )
                )
@@ -1840,12 +1931,22 @@ service cloud.firestore {
              (pages.size() < 4 || (pages[3] is string && pages[3].size() >= 30 && pages[3].size() <= 350000 && pages[3].matches('^data:image/jpeg;base64,.+$')));
     }
 
-    function isValidScannedDocument(d) {
-      return d.orgId is string && d.orgId.size() > 0 && d.orgId.size() <= 128 &&
-             d.propertyId is string && d.propertyId.size() > 0 && d.propertyId.size() <= 128 &&
-             d.propertyName is string && d.propertyName.size() > 0 && d.propertyName.size() <= 120 &&
-             d.unitId is string && d.unitId.size() > 0 && d.unitId.size() <= 128 &&
-             d.unitNumber is string && d.unitNumber.size() > 0 && d.unitNumber.size() <= 40 &&
+    function isValidScannedDocumentMetadata(d) {
+      let scope = d.get('storageScope', 'UNIT_VAULT');
+      return scope in ['UNIT_VAULT', 'ACCOUNT_VAULT'] &&
+             (!('ocrSource' in d) || d.ocrSource in ['NONE', 'ML_KIT', 'GEMINI_AI']) &&
+             d.orgId is string && d.orgId.size() <= 128 &&
+             d.propertyId is string && d.propertyId.size() <= 128 &&
+             d.propertyName is string && d.propertyName.size() <= 120 &&
+             d.unitId is string && d.unitId.size() <= 128 &&
+             d.unitNumber is string && d.unitNumber.size() <= 40 &&
+             (scope == 'ACCOUNT_VAULT' || (
+               d.orgId.size() > 0 &&
+               d.propertyId.size() > 0 &&
+               d.propertyName.size() > 0 &&
+               d.unitId.size() > 0 &&
+               d.unitNumber.size() > 0
+             )) &&
              d.ownerUid is string && d.ownerUid.size() > 0 && d.ownerUid.size() <= 128 &&
              d.managerUids is list && d.managerUids.size() <= 15 &&
              d.authorizedUids is list && d.authorizedUids.size() >= 1 && d.authorizedUids.size() <= 20 &&
@@ -1859,7 +1960,6 @@ service cloud.firestore {
              d.title is string && d.title.size() >= 2 && d.title.size() <= 140 &&
              (!('notes' in d) || (d.notes is string && d.notes.size() <= 800)) &&
              d.filterMode in ['ORIGINAL', 'CRISP_DOCUMENT', 'BLACK_AND_WHITE'] &&
-             isValidScannedPageList(d.pageImageRefs) &&
              (!('extractedReference' in d) || (d.extractedReference is string && d.extractedReference.size() <= 60)) &&
              (!('extractedAmountCents' in d) || (d.extractedAmountCents is int && d.extractedAmountCents > 0 && d.extractedAmountCents <= 1000000000)) &&
              (!('extractedDateText' in d) || (d.extractedDateText is string && d.extractedDateText.size() <= 40)) &&
@@ -1868,12 +1968,42 @@ service cloud.firestore {
              d.tenantVisible is bool &&
              d.uploadedByUid is string && d.uploadedByUid.size() > 0 && d.uploadedByUid.size() <= 128 &&
              d.uploadedByName is string && d.uploadedByName.size() > 0 && d.uploadedByName.size() <= 100 &&
-             d.uploadedByRole in ['LANDLORD', 'PROPERTY_MANAGER', 'TENANT', 'ADMIN'] &&
+             d.uploadedByRole in ['LANDLORD', 'PROPERTY_MANAGER', 'TENANT', 'MAINTENANCE_STAFF', 'ADMIN'] &&
              d.createdAt is timestamp && d.createdAt <= request.time &&
              d.updatedAt is timestamp && d.updatedAt <= request.time;
     }
 
-    function canCreateScannedDocument(docId) {
+    function isValidScannedDocument(d) {
+      return isValidScannedDocumentMetadata(d) && isValidScannedPageList(d.pageImageRefs);
+    }
+
+    function canCreateAccountVaultDocument() {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = get(/databases/$(database)/documents/users/$(uid)).data;
+      return d.get('storageScope', 'UNIT_VAULT') == 'ACCOUNT_VAULT' &&
+             d.orgId == '' &&
+             d.propertyId == '' &&
+             d.unitId == '' &&
+             d.ownerUid == uid &&
+             d.uploadedByUid == uid &&
+             d.managerUids == [] &&
+             d.authorizedUids == [uid] &&
+             !('leaseId' in d) &&
+             !('paymentId' in d) &&
+             !('expenseId' in d) &&
+             (!('tenantUid' in d) || d.tenantUid == uid) &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 u.suspended == false &&
+                 d.uploadedByRole in u.roles
+               )
+             );
+    }
+
+    function canCreateUnitVaultDocument() {
       let d = request.resource.data;
       let uid = request.auth.uid;
       let u = get(/databases/$(database)/documents/users/$(uid)).data;
@@ -1881,10 +2011,8 @@ service cloud.firestore {
       let unit = get(/databases/$(database)/documents/units/$(d.unitId)).data;
       let hasLease = 'leaseId' in d && d.leaseId is string && d.leaseId.size() > 0;
       let lease = hasLease ? get(/databases/$(database)/documents/leases/$(d.leaseId)).data : null;
-      return isValidId(docId) &&
-             isValidScannedDocument(d) &&
+      return d.get('storageScope', 'UNIT_VAULT') == 'UNIT_VAULT' &&
              d.uploadedByUid == uid &&
-             d.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'leaseId', 'tenantUid', 'tenantName', 'paymentId', 'expenseId', 'documentType', 'title', 'notes', 'filterMode', 'pageImageRefs', 'extractedReference', 'extractedAmountCents', 'extractedDateText', 'extractedSummary', 'aiExtracted', 'tenantVisible', 'uploadedByUid', 'uploadedByName', 'uploadedByRole', 'createdAt', 'updatedAt']) &&
              o.suspended == false &&
              unit.orgId == d.orgId &&
              unit.propertyId == d.propertyId &&
@@ -1923,16 +2051,46 @@ service cloud.firestore {
              );
     }
 
-    function canUpdateScannedDocument(docId) {
+    function canCreateScannedDocument(docId) {
+      let d = request.resource.data;
+      return isValidId(docId) &&
+             isValidScannedDocument(d) &&
+             d.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'leaseId', 'tenantUid', 'tenantName', 'paymentId', 'expenseId', 'storageScope', 'ocrSource', 'documentType', 'title', 'notes', 'filterMode', 'pageImageRefs', 'extractedReference', 'extractedAmountCents', 'extractedDateText', 'extractedSummary', 'aiExtracted', 'tenantVisible', 'uploadedByUid', 'uploadedByName', 'uploadedByRole', 'createdAt', 'updatedAt']) &&
+             (
+               d.get('storageScope', 'UNIT_VAULT') == 'ACCOUNT_VAULT'
+                 ? canCreateAccountVaultDocument()
+                 : canCreateUnitVaultDocument()
+             );
+    }
+
+    function canUpdateAccountVaultDocument() {
+      let d = request.resource.data;
+      let e = resource.data;
+      let uid = request.auth.uid;
+      let u = get(/databases/$(database)/documents/users/$(uid)).data;
+      let changed = d.diff(e).affectedKeys();
+      return d.get('storageScope', 'UNIT_VAULT') == 'ACCOUNT_VAULT' &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 u.suspended == false &&
+                 e.ownerUid == uid &&
+                 e.uploadedByUid == uid &&
+                 uid in e.authorizedUids &&
+                 changed.hasOnly(['title', 'notes', 'updatedAt'])
+               )
+             );
+    }
+
+    function canUpdateUnitVaultDocument() {
       let d = request.resource.data;
       let e = resource.data;
       let uid = request.auth.uid;
       let u = get(/databases/$(database)/documents/users/$(uid)).data;
       let o = get(/databases/$(database)/documents/organizations/$(e.orgId)).data;
       let changed = d.diff(e).affectedKeys();
-      return isSignedIn() &&
-             isValidId(docId) &&
-             isValidScannedDocument(d) &&
+      return d.get('storageScope', 'UNIT_VAULT') == 'UNIT_VAULT' &&
              (
                isAdmin() ||
                (
@@ -1942,18 +2100,20 @@ service cloud.firestore {
                  uid in e.authorizedUids &&
                  o.suspended == false &&
                  (o.ownerUid == uid || uid in o.memberUids) &&
-                 d.orgId == e.orgId &&
-                 d.propertyId == e.propertyId &&
-                 d.unitId == e.unitId &&
-                 d.ownerUid == e.ownerUid &&
-                 d.managerUids == e.managerUids &&
-                 d.authorizedUids == e.authorizedUids &&
-                 d.uploadedByUid == e.uploadedByUid &&
-                 d.uploadedByRole == e.uploadedByRole &&
-                 d.pageImageRefs == e.pageImageRefs &&
-                 d.createdAt == e.createdAt &&
                  changed.hasOnly(['title', 'notes', 'tenantVisible', 'paymentId', 'expenseId', 'updatedAt'])
                )
+             );
+    }
+
+    function canUpdateScannedDocument(docId) {
+      return isSignedIn() &&
+             isValidId(docId) &&
+             isValidScannedDocumentMetadata(request.resource.data) &&
+             !request.resource.data.diff(resource.data).affectedKeys().hasAny(['pageImageRefs']) &&
+             (
+               resource.data.get('storageScope', 'UNIT_VAULT') == 'ACCOUNT_VAULT'
+                 ? canUpdateAccountVaultDocument()
+                 : canUpdateUnitVaultDocument()
              );
     }
 
@@ -2133,7 +2293,7 @@ service cloud.firestore {
       return isValidId(annId) &&
              isValidDocumentAnnotation(d) &&
              d.authorUid == uid &&
-             d.keys().hasAll(['documentId', 'documentSource', 'leaseId', 'orgId', 'propertyId', 'unitId', 'authorUid', 'authorName', 'authorRole', 'visibility', 'viewerUids', 'type', 'color', 'pageIndex', 'normalizedX', 'normalizedY', 'normalizedWidth', 'normalizedHeight', 'noteText', 'createdAt', 'updatedAt']) &&
+             d.keys().hasAll(['authorRole', 'visibility', 'viewerUids']) &&
              d.keys().hasOnly(['documentId', 'documentSource', 'leaseId', 'orgId', 'propertyId', 'unitId', 'authorUid', 'authorName', 'authorRole', 'visibility', 'viewerUids', 'type', 'color', 'pageIndex', 'normalizedX', 'normalizedY', 'normalizedWidth', 'normalizedHeight', 'noteText', 'highlightedText', 'createdAt', 'updatedAt']) &&
              orgActive(d.orgId) &&
              annotationAuthorAccountOk(d, u) &&
@@ -2157,27 +2317,323 @@ service cloud.firestore {
                  isVerifiedEmail() &&
                  isActiveUserDoc(u) &&
                  e.authorUid == uid &&
-                 d.documentId == e.documentId &&
-                 d.documentSource == e.documentSource &&
-                 d.leaseId == e.leaseId &&
-                 d.orgId == e.orgId &&
-                 d.propertyId == e.propertyId &&
-                 d.unitId == e.unitId &&
-                 d.authorUid == e.authorUid &&
-                 d.get('authorRole', 'TENANT') == e.get('authorRole', 'TENANT') &&
-                 d.type == e.type &&
-                 d.pageIndex == e.pageIndex &&
-                 d.createdAt == e.createdAt &&
                  changed.hasOnly(['color', 'normalizedX', 'normalizedY', 'normalizedWidth', 'normalizedHeight', 'noteText', 'highlightedText', 'visibility', 'viewerUids', 'updatedAt']) &&
                  visibilityOk
                )
              );
     }
 
+    function canCreateProperty(propertyId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let o = loadOrg(d.orgId);
+      return isValidId(propertyId) &&
+             isValidProperty(d) &&
+             d.ownerUid == uid &&
+             uid in d.authorizedUids &&
+             d.keys().hasOnly(['orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'name', 'category', 'city', 'county', 'neighborhood', 'addressLine', 'description', 'waterMeterNumber', 'electricityMeterNumber', 'notes', 'imageRefs', 'archived', 'hasPublishedUnits', 'totalUnitsCount', 'occupiedUnitsCount', 'landlordVerified', 'paybillVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'placeId', 'locationVerified', 'createdAt', 'updatedAt']) &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 'LANDLORD' in u.roles &&
+                 o != null &&
+                 o.suspended == false &&
+                 o.ownerUid == uid &&
+                 (!('landlordVerified' in d) || d.landlordVerified == false || o.get('verified', false) == true) &&
+                 (!('paybillVerified' in d) || d.paybillVerified == false || o.get('paybillVerified', false) == true)
+               )
+             );
+    }
+
+    function canCreateUnit(unitId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let o = loadOrg(d.orgId);
+      let propPath = /databases/$(database)/documents/properties/$(d.propertyId);
+      let prop = exists(propPath) ? get(propPath).data : null;
+      return isValidId(unitId) &&
+             isValidUnit(d) &&
+             uid in d.authorizedUids &&
+             d.keys().hasOnly(['propertyId', 'propertyName', 'propertyCity', 'propertyCategory', 'orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'unitNumber', 'unitType', 'rentCents', 'depositCents', 'status', 'amenities', 'description', 'imageRefs', 'published', 'currentTenantUid', 'currentLeaseId', 'landlordVerified', 'paybillVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'locationVerified', 'createdAt', 'updatedAt']) &&
+             prop != null &&
+             prop.orgId == d.orgId &&
+             prop.ownerUid == d.ownerUid &&
+             uid in prop.authorizedUids &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 'LANDLORD' in u.roles &&
+                 d.ownerUid == uid &&
+                 o != null &&
+                 o.suspended == false &&
+                 o.ownerUid == uid &&
+                 (!('landlordVerified' in d) || d.landlordVerified == false || o.get('verified', false) == true) &&
+                 (!('paybillVerified' in d) || d.paybillVerified == false || o.get('paybillVerified', false) == true)
+               )
+             );
+    }
+
+    function canCreateApplication(appId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let o = loadOrg(d.orgId);
+      let unitPath = /databases/$(database)/documents/units/$(d.unitId);
+      let unit = exists(unitPath) ? get(unitPath).data : null;
+      return isValidId(appId) &&
+             isValidApplication(d) &&
+             d.applicantUid == uid &&
+             d.status == 'SUBMITTED' &&
+             d.keys().hasOnly(['unitId', 'unitNumber', 'propertyId', 'propertyName', 'orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'applicantUid', 'applicantName', 'applicantPhone', 'applicantEmail', 'occupation', 'desiredMoveInDate', 'notes', 'reviewerNotes', 'status', 'applicantIdVerified', 'createdAt', 'updatedAt']) &&
+             o != null &&
+             o.suspended == false &&
+             unit != null &&
+             unit.orgId == d.orgId &&
+             unit.propertyId == d.propertyId &&
+             unit.ownerUid == d.ownerUid &&
+             unit.published == true &&
+             unit.status == 'AVAILABLE' &&
+             d.authorizedUids == unit.authorizedUids &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 'TENANT' in u.roles &&
+                 (!('applicantIdVerified' in d) || d.applicantIdVerified == false || u.get('kycStatus', 'UNVERIFIED') in ['OCR_VERIFIED', 'ADMIN_APPROVED'])
+               )
+             );
+    }
+
+    function isValidPaymentReceiptMutableFields(d) {
+      return d.receiptNumber is string && d.receiptNumber.size() >= 3 && d.receiptNumber.size() <= 50 &&
+             (!('paymentId' in d) || (d.paymentId is string && d.paymentId.size() <= 128)) &&
+             (!('paymentReferenceCode' in d) || (d.paymentReferenceCode is string && d.paymentReferenceCode.size() <= 60)) &&
+             (!('paymentMethod' in d) || (d.paymentMethod is string && d.paymentMethod.size() <= 40)) &&
+             d.totalPaidCents is int && d.totalPaidCents >= 0 && d.totalPaidCents <= 2000000000 &&
+             d.totalDueCents is int && d.totalDueCents >= 0 && d.totalDueCents <= 2000000000 &&
+             d.paidAtEpochMs is int && d.paidAtEpochMs > 0 &&
+             d.generatedAtEpochMs is int && d.generatedAtEpochMs > 0 &&
+             d.generatedByUid is string && d.generatedByUid.size() >= 1 && d.generatedByUid.size() <= 128 &&
+             d.generatedByName is string && d.generatedByName.size() >= 1 && d.generatedByName.size() <= 100 &&
+             d.fileName is string && d.fileName.size() >= 5 && d.fileName.size() <= 140 &&
+             d.mimeType == 'application/pdf' &&
+             d.fileSizeBytes is int && d.fileSizeBytes > 0 && d.fileSizeBytes <= 290000 &&
+             d.pdfDataUri is string && d.pdfDataUri.size() >= 32 && d.pdfDataUri.size() <= 400000 &&
+             d.pdfDataUri.matches('^data:application/pdf;base64,.+$') &&
+             d.status in ['ISSUED', 'VOIDED'] &&
+             (!('voidReason' in d) || (d.voidReason is string && d.voidReason.size() <= 300)) &&
+             (!('trustSealDigest' in d) || (d.trustSealDigest is string && d.trustSealDigest.size() <= 80)) &&
+             d.updatedAt is timestamp && d.updatedAt <= request.time;
+    }
+
+    function isValidPaymentReceipt(d) {
+      return d.invoiceId is string && d.invoiceId.size() >= 1 && d.invoiceId.size() <= 128 &&
+             d.invoiceNumber is string && d.invoiceNumber.size() >= 3 && d.invoiceNumber.size() <= 50 &&
+             d.leaseId is string && d.leaseId.size() >= 1 && d.leaseId.size() <= 128 &&
+             d.orgId is string && d.orgId.size() >= 1 && d.orgId.size() <= 128 &&
+             d.propertyId is string && d.propertyId.size() >= 1 && d.propertyId.size() <= 128 &&
+             d.propertyName is string && d.propertyName.size() >= 1 && d.propertyName.size() <= 120 &&
+             d.unitId is string && d.unitId.size() >= 1 && d.unitId.size() <= 128 &&
+             d.unitNumber is string && d.unitNumber.size() >= 1 && d.unitNumber.size() <= 40 &&
+             d.ownerUid is string && d.ownerUid.size() >= 1 && d.ownerUid.size() <= 128 &&
+             d.managerUids is list && d.managerUids.size() <= 15 &&
+             d.authorizedUids is list && d.authorizedUids.size() >= 1 && d.authorizedUids.size() <= 20 &&
+             d.ownerUid in d.authorizedUids &&
+             d.tenantUid is string && d.tenantUid.size() >= 1 && d.tenantUid.size() <= 128 &&
+             d.tenantName is string && d.tenantName.size() >= 1 && d.tenantName.size() <= 100 &&
+             d.billingPeriod is string && d.billingPeriod.matches('^[0-9]{4}-[0-9]{2}$') &&
+             d.createdAt is timestamp && d.createdAt <= request.time &&
+             isValidPaymentReceiptMutableFields(d);
+    }
+
+    function canCreatePaymentReceipt(receiptId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let o = loadOrg(d.orgId);
+      let invPath = /databases/$(database)/documents/invoices/$(receiptId);
+      let inv = exists(invPath) ? get(invPath).data : null;
+      return isValidId(receiptId) &&
+             isValidPaymentReceipt(d) &&
+             d.invoiceId == receiptId &&
+             d.generatedByUid == uid &&
+             d.keys().hasOnly(['receiptNumber', 'invoiceId', 'invoiceNumber', 'leaseId', 'orgId', 'propertyId', 'propertyName', 'unitId', 'unitNumber', 'ownerUid', 'managerUids', 'authorizedUids', 'tenantUid', 'tenantName', 'billingPeriod', 'paymentId', 'paymentReferenceCode', 'paymentMethod', 'totalPaidCents', 'totalDueCents', 'paidAtEpochMs', 'generatedAtEpochMs', 'generatedByUid', 'generatedByName', 'fileName', 'mimeType', 'fileSizeBytes', 'pdfDataUri', 'status', 'voidReason', 'trustSealDigest', 'createdAt', 'updatedAt']) &&
+             inv != null &&
+             inv.status == 'PAID' &&
+             inv.orgId == d.orgId &&
+             inv.propertyId == d.propertyId &&
+             inv.unitId == d.unitId &&
+             inv.leaseId == d.leaseId &&
+             inv.ownerUid == d.ownerUid &&
+             inv.tenantUid == d.tenantUid &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) &&
+                 uid in d.authorizedUids &&
+                 o != null &&
+                 o.suspended == false &&
+                 (o.ownerUid == uid || uid in o.memberUids)
+               )
+             );
+    }
+
+    function canUpdatePaymentReceipt(receiptId) {
+      let d = request.resource.data;
+      let e = resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let o = loadOrg(e.orgId);
+      let changed = d.diff(e).affectedKeys();
+      return isSignedIn() &&
+             isValidId(receiptId) &&
+             isValidPaymentReceiptMutableFields(d) &&
+             d.invoiceId == e.invoiceId &&
+             d.invoiceNumber == e.invoiceNumber &&
+             d.leaseId == e.leaseId &&
+             d.orgId == e.orgId &&
+             d.propertyId == e.propertyId &&
+             d.unitId == e.unitId &&
+             d.ownerUid == e.ownerUid &&
+             d.tenantUid == e.tenantUid &&
+             d.billingPeriod == e.billingPeriod &&
+             d.createdAt == e.createdAt &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 u.roles.hasAny(['LANDLORD', 'PROPERTY_MANAGER']) &&
+                 uid in e.authorizedUids &&
+                 o != null &&
+                 o.suspended == false &&
+                 (o.ownerUid == uid || uid in o.memberUids) &&
+                 changed.hasOnly(['receiptNumber', 'paymentId', 'paymentReferenceCode', 'paymentMethod', 'totalPaidCents', 'totalDueCents', 'paidAtEpochMs', 'generatedAtEpochMs', 'generatedByUid', 'generatedByName', 'fileName', 'mimeType', 'fileSizeBytes', 'pdfDataUri', 'status', 'voidReason', 'trustSealDigest', 'updatedAt'])
+               )
+             );
+    }
+
+    function isValidKycSubmission(d) {
+      return isBoundedString(d.applicantUid, 1, 128) &&
+             isBoundedString(d.applicantName, 1, 100) &&
+             isBoundedString(d.applicantEmail, 3, 150) &&
+             isBoundedString(d.applicantPhone, 3, 30) &&
+             d.submissionType in ['IDENTITY_KYC', 'LANDLORD_OWNERSHIP_KYC'] &&
+             isBoundedString(d.idNumberMasked, 2, 40) &&
+             isBoundedString(d.idNumberHash, 16, 128) &&
+             d.ocrMatched is bool &&
+             isOptionalString(d, 'ocrMatchedCandidate', 40) &&
+             isOptionalString(d, 'ocrExtractedText', 500) &&
+             isBoundedString(d.scanDocId, 1, 128) &&
+             isValidScannedPageList(d.pageImageRefs) &&
+             isOptionalString(d, 'orgId', 128) &&
+             isOptionalString(d, 'orgName', 120) &&
+             (!('ownershipProofCategory' in d) || d.ownershipProofCategory in ['TITLE_DEED', 'RATES_RECEIPT', 'UTILITY_BILL', 'AGENCY_MANDATE']) &&
+             isOptionalString(d, 'mpesaShortcode', 20) &&
+             d.status in ['OCR_VERIFIED', 'PENDING_ADMIN_REVIEW', 'ADMIN_APPROVED', 'REJECTED'] &&
+             d.submittedAtEpochMs is int && d.submittedAtEpochMs > 0 &&
+             isOptionalInt(d, 'reviewedAtEpochMs', 0, 9999999999999) &&
+             isOptionalString(d, 'reviewedByUid', 128) &&
+             isOptionalString(d, 'reviewNote', 400) &&
+             isValidTimestamp(d.createdAt) &&
+             isValidTimestamp(d.updatedAt);
+    }
+
+    function canCreateKycSubmission(submissionId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let u = loadActiveUser();
+      let scanPath = /databases/$(database)/documents/scanned_documents/$(d.scanDocId);
+      let ownershipValid = d.submissionType != 'LANDLORD_OWNERSHIP_KYC' || (
+        d.status == 'PENDING_ADMIN_REVIEW' &&
+        'orgId' in d && isValidId(d.orgId) &&
+        'ownershipProofCategory' in d &&
+        'mpesaShortcode' in d && d.mpesaShortcode.matches('^[1-9][0-9]{4,6}$') &&
+        (isAdmin() || isActiveOrgOwner(d.orgId))
+      );
+      let identityValid = d.submissionType != 'IDENTITY_KYC' || (
+        d.status in ['OCR_VERIFIED', 'PENDING_ADMIN_REVIEW', 'ADMIN_APPROVED'] &&
+        (d.status != 'OCR_VERIFIED' || d.ocrMatched == true)
+      );
+      return isValidId(submissionId) &&
+             isValidKycSubmission(d) &&
+             d.applicantUid == uid &&
+             isValidId(d.scanDocId) &&
+             existsAfter(scanPath) &&
+             getAfter(scanPath).data.ownerUid == uid &&
+             d.keys().hasOnly(['applicantUid', 'applicantName', 'applicantEmail', 'applicantPhone', 'submissionType', 'idNumberMasked', 'idNumberHash', 'ocrMatched', 'ocrMatchedCandidate', 'ocrExtractedText', 'scanDocId', 'pageImageRefs', 'orgId', 'orgName', 'ownershipProofCategory', 'mpesaShortcode', 'status', 'submittedAtEpochMs', 'reviewedAtEpochMs', 'reviewedByUid', 'reviewNote', 'createdAt', 'updatedAt']) &&
+             ownershipValid &&
+             identityValid &&
+             (
+               isAdmin() ||
+               (
+                 isVerifiedEmail() &&
+                 isActiveUserDoc(u) &&
+                 d.status in ['OCR_VERIFIED', 'PENDING_ADMIN_REVIEW'] &&
+                 !('reviewedAtEpochMs' in d) &&
+                 !('reviewedByUid' in d) &&
+                 !('reviewNote' in d)
+               )
+             );
+    }
+
+    function canReviewKycSubmission(submissionId) {
+      let d = request.resource.data;
+      let e = resource.data;
+      let changed = d.diff(e).affectedKeys();
+      return isAdmin() &&
+             isValidId(submissionId) &&
+             d.status in ['ADMIN_APPROVED', 'REJECTED'] &&
+             d.reviewedAtEpochMs is int && d.reviewedAtEpochMs > 0 && d.reviewedAtEpochMs <= 9999999999999 &&
+             d.reviewedByUid == request.auth.uid &&
+             isOptionalString(d, 'reviewNote', 400) &&
+             (d.status != 'REJECTED' || ('reviewNote' in d && isBoundedString(d.reviewNote, 3, 400))) &&
+             isValidTimestamp(d.updatedAt) &&
+             changed.hasOnly(['status', 'reviewedAtEpochMs', 'reviewedByUid', 'reviewNote', 'updatedAt']);
+    }
+
     // 5. Collection Rules
     match /admins/{userId} {
       allow get, list: if isAdmin();
       allow create, update, delete: if isAdmin() && isValidId(userId);
+    }
+
+    function canSelfUpdateUserKyc(userId, d, changed) {
+      let status = d.get('kycStatus', 'UNVERIFIED');
+      return !changed.hasAny(['kycStatus', 'idOcrMatched', 'idScanDocId', 'kycSubmittedAtEpochMs', 'idNumber']) || (
+        status in ['UNVERIFIED', 'OCR_VERIFIED', 'PENDING_ADMIN_REVIEW'] &&
+        (status != 'OCR_VERIFIED' || (
+          d.get('idOcrMatched', false) == true &&
+          'idScanDocId' in d &&
+          isValidId(d.idScanDocId) &&
+          existsAfter(/databases/$(database)/documents/scanned_documents/$(d.idScanDocId)) &&
+          getAfter(/databases/$(database)/documents/scanned_documents/$(d.idScanDocId)).data.ownerUid == userId
+        )) &&
+        (!('idNumber' in changed) || status == 'UNVERIFIED' || 'idScanDocId' in changed)
+      );
+    }
+
+    function canSelfUpdateUserProfile(userId, e, d) {
+      let changed = d.diff(e).affectedKeys();
+      return isVerifiedEmail() &&
+             request.auth.uid == userId &&
+             e.suspended == false &&
+             d.suspended == e.suspended &&
+             d.roles == e.roles &&
+             d.activeRole in e.roles &&
+             !('ADMIN' in d.roles) &&
+             d.activeRole != 'ADMIN' &&
+             changed.hasOnly(['fullName', 'phoneNumber', 'idNumber', 'emergencyContactName', 'emergencyContactPhone', 'activeRole', 'activeOrgId', 'notifyRentDue', 'notifyMaintenance', 'notifyAnnouncements', 'kycStatus', 'idOcrMatched', 'idScanDocId', 'kycSubmittedAtEpochMs', 'updatedAt']) &&
+             canSelfUpdateUserKyc(userId, d, changed);
     }
 
     match /users/{userId} {
@@ -2190,9 +2646,18 @@ service cloud.firestore {
                        request.resource.data.userId == request.auth.uid &&
                        request.resource.data.email.lower() == tokenEmailLower() &&
                        request.resource.data.suspended == false &&
-                       (isAdmin() || (!('ADMIN' in request.resource.data.roles) && request.resource.data.activeRole != 'ADMIN')) &&
-                       request.resource.data.keys().hasAll(['userId', 'fullName', 'email', 'roles', 'activeRole', 'notifyRentDue', 'notifyMaintenance', 'notifyAnnouncements', 'suspended', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['userId', 'fullName', 'email', 'phoneNumber', 'idNumber', 'emergencyContactName', 'emergencyContactPhone', 'roles', 'activeRole', 'activeOrgId', 'lastAcceptedInviteId', 'notifyRentDue', 'notifyMaintenance', 'notifyAnnouncements', 'suspended', 'createdAt', 'updatedAt']);
+                       (isAdmin() || (
+                         !('ADMIN' in request.resource.data.roles) &&
+                         request.resource.data.activeRole != 'ADMIN' &&
+                         request.resource.data.get('kycStatus', 'UNVERIFIED') == 'UNVERIFIED' &&
+                         request.resource.data.get('idOcrMatched', false) == false &&
+                         !('idScanDocId' in request.resource.data) &&
+                         !('kycSubmittedAtEpochMs' in request.resource.data) &&
+                         !('kycReviewedAtEpochMs' in request.resource.data) &&
+                         !('kycReviewedByUid' in request.resource.data) &&
+                         !('kycReviewNote' in request.resource.data)
+                       )) &&
+                       request.resource.data.keys().hasOnly(['userId', 'fullName', 'email', 'phoneNumber', 'idNumber', 'emergencyContactName', 'emergencyContactPhone', 'roles', 'activeRole', 'activeOrgId', 'lastAcceptedInviteId', 'notifyRentDue', 'notifyMaintenance', 'notifyAnnouncements', 'suspended', 'kycStatus', 'idOcrMatched', 'idScanDocId', 'kycSubmittedAtEpochMs', 'kycReviewedAtEpochMs', 'kycReviewedByUid', 'kycReviewNote', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
                        isValidUserProfile(request.resource.data) &&
@@ -2201,17 +2666,7 @@ service cloud.firestore {
                        request.resource.data.createdAt == resource.data.createdAt &&
                        (
                          isAdmin() ||
-                         (
-                           isVerifiedEmail() &&
-                           request.auth.uid == userId &&
-                           resource.data.suspended == false &&
-                           request.resource.data.suspended == resource.data.suspended &&
-                           request.resource.data.roles == resource.data.roles &&
-                           request.resource.data.activeRole in resource.data.roles &&
-                           !('ADMIN' in request.resource.data.roles) &&
-                           request.resource.data.activeRole != 'ADMIN' &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phoneNumber', 'idNumber', 'emergencyContactName', 'emergencyContactPhone', 'activeRole', 'activeOrgId', 'notifyRentDue', 'notifyMaintenance', 'notifyAnnouncements', 'updatedAt'])
-                         ) ||
+                         canSelfUpdateUserProfile(userId, resource.data, request.resource.data) ||
                          isValidRoleInviteAcceptance(userId, resource.data, request.resource.data)
                        );
       allow delete: if isSignedIn() && isValidId(userId) && ((isVerifiedEmail() && request.auth.uid == userId) || isAdmin());
@@ -2225,7 +2680,6 @@ service cloud.firestore {
                          request.auth.uid == userId &&
                          isValidFcmToken(request.resource.data) &&
                          request.resource.data.userId == request.auth.uid &&
-                         request.resource.data.keys().hasAll(['userId', 'token', 'platform', 'notifyMaintenance', 'activeRole', 'createdAt', 'updatedAt']) &&
                          request.resource.data.keys().hasOnly(['userId', 'token', 'platform', 'notifyMaintenance', 'notifyRentDue', 'activeRole', 'appVersion', 'createdAt', 'updatedAt']);
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
@@ -2253,7 +2707,6 @@ service cloud.firestore {
                          request.auth.uid == userId &&
                          isValidSavedUnit(request.resource.data) &&
                          request.resource.data.unitId == unitId &&
-                         request.resource.data.keys().hasAll(['unitId', 'propertyId', 'propertyName', 'unitNumber', 'rentCents', 'savedAt']) &&
                          request.resource.data.keys().hasOnly(['unitId', 'propertyId', 'propertyName', 'unitNumber', 'rentCents', 'savedAt']);
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(unitId) && ((isVerifiedEmail() && request.auth.uid == userId) || isAdmin());
@@ -2268,7 +2721,6 @@ service cloud.firestore {
                          request.auth.uid == userId &&
                          isValidSavedPaymentMethod(request.resource.data) &&
                          request.resource.data.userId == request.auth.uid &&
-                         request.resource.data.keys().hasAll(['userId', 'label', 'channelType', 'roleScope', 'defaultMethod', 'smsVerified', 'createdAt', 'updatedAt']) &&
                          request.resource.data.keys().hasOnly(['userId', 'label', 'channelType', 'roleScope', 'paybillNumber', 'accountReference', 'tillNumber', 'phoneNumber', 'bankName', 'bankAccountNumber', 'defaultMethod', 'smsVerified', 'smsSampleRef', 'createdAt', 'updatedAt']);
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
@@ -2296,7 +2748,6 @@ service cloud.firestore {
                          request.auth.uid == userId &&
                          isValidMpesaReceipt(request.resource.data) &&
                          request.resource.data.userId == request.auth.uid &&
-                         request.resource.data.keys().hasAll(['userId', 'transactionCode', 'amountCents', 'direction', 'captureSource', 'status', 'rawSnippet', 'transactionTimestampMs', 'createdAt', 'updatedAt']) &&
                          request.resource.data.keys().hasOnly(['userId', 'transactionCode', 'amountCents', 'direction', 'counterpartyName', 'counterpartyPhone', 'accountReference', 'shortcode', 'captureSource', 'status', 'matchedPaymentId', 'matchedLeaseId', 'rawSnippet', 'transactionTimestampMs', 'createdAt', 'updatedAt']);
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
@@ -2337,12 +2788,13 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            (!('verified' in request.resource.data) || request.resource.data.verified == false) &&
+                           request.resource.data.get('ownershipStatus', 'UNVERIFIED') == 'UNVERIFIED' &&
+                           request.resource.data.get('paybillVerified', false) == false &&
                            !('verifiedAtEpochMs' in request.resource.data) &&
                            !('verifiedByUid' in request.resource.data)
                          )
                        ) &&
-                       request.resource.data.keys().hasAll(['name', 'ownerUid', 'country', 'currency', 'defaultDueDay', 'memberUids', 'suspended', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['name', 'ownerUid', 'country', 'currency', 'defaultDueDay', 'memberUids', 'suspended', 'verified', 'verifiedAtEpochMs', 'verifiedByUid', 'mpesaPaybill', 'mpesaTill', 'createdAt', 'updatedAt']);
+                       request.resource.data.keys().hasOnly(['name', 'ownerUid', 'country', 'currency', 'defaultDueDay', 'memberUids', 'suspended', 'verified', 'verifiedAtEpochMs', 'verifiedByUid', 'mpesaPaybill', 'mpesaTill', 'ownershipStatus', 'paybillVerified', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() &&
                        isValidId(orgId) &&
                        isValidOrganization(request.resource.data) &&
@@ -2356,7 +2808,10 @@ service cloud.firestore {
                            resource.data.ownerUid == request.auth.uid &&
                            resource.data.ownerUid in request.resource.data.memberUids &&
                            request.resource.data.suspended == resource.data.suspended &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'country', 'currency', 'defaultDueDay', 'mpesaPaybill', 'mpesaTill', 'memberUids', 'updatedAt'])
+                           (!('ownershipStatus' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.get('ownershipStatus', 'UNVERIFIED') in ['UNVERIFIED', 'PENDING_REVIEW']) &&
+                           (!('paybillVerified' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.get('paybillVerified', false) == false) &&
+                           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['mpesaPaybill', 'mpesaTill']) || request.resource.data.get('paybillVerified', false) == false) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'country', 'currency', 'defaultDueDay', 'mpesaPaybill', 'mpesaTill', 'ownershipStatus', 'paybillVerified', 'memberUids', 'updatedAt'])
                          ) ||
                          isInviteeJoiningOrg(orgId, resource.data, request.resource.data)
                        );
@@ -2382,7 +2837,6 @@ service cloud.firestore {
                        isValidRoleInvite(request.resource.data) &&
                        request.resource.data.inviterUid == request.auth.uid &&
                        request.resource.data.status == 'PENDING' &&
-                       request.resource.data.keys().hasAll(['orgId', 'orgName', 'propertyIds', 'inviterUid', 'inviterName', 'inviteeEmail', 'role', 'status', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly(['orgId', 'orgName', 'propertyIds', 'inviterUid', 'inviterName', 'inviteeEmail', 'role', 'status', 'acceptedByUid', 'createdAt', 'updatedAt']) &&
                        (isAdmin() || (hasVerifiedRole('LANDLORD') && isActiveOrgOwner(request.resource.data.orgId)));
       allow update: if isSignedIn() &&
@@ -2391,31 +2845,21 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (
-                           request.resource.data.orgId == resource.data.orgId &&
-                           request.resource.data.orgName == resource.data.orgName &&
-                           request.resource.data.propertyIds == resource.data.propertyIds &&
-                           request.resource.data.inviterUid == resource.data.inviterUid &&
-                           request.resource.data.inviterName == resource.data.inviterName &&
-                           request.resource.data.inviteeEmail == resource.data.inviteeEmail &&
-                           request.resource.data.role == resource.data.role &&
-                           request.resource.data.createdAt == resource.data.createdAt &&
                            (
-                             (
-                               hasVerifiedRole('LANDLORD') &&
-                               isActiveOrgOwner(resource.data.orgId) &&
-                               resource.data.status == 'PENDING' &&
-                               request.resource.data.status == 'REVOKED' &&
-                               request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
-                             ) ||
-                             (
-                               isActiveAccount() &&
-                               orgActive(resource.data.orgId) &&
-                               resource.data.inviteeEmail == tokenEmailLower() &&
-                               resource.data.status == 'PENDING' &&
-                               request.resource.data.status in ['ACCEPTED', 'DECLINED'] &&
-                               (request.resource.data.status == 'DECLINED' || request.resource.data.acceptedByUid == request.auth.uid) &&
-                               request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
-                             )
+                             hasVerifiedRole('LANDLORD') &&
+                             isActiveOrgOwner(resource.data.orgId) &&
+                             resource.data.status == 'PENDING' &&
+                             request.resource.data.status == 'REVOKED' &&
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+                           ) ||
+                           (
+                             isActiveAccount() &&
+                             orgActive(resource.data.orgId) &&
+                             resource.data.inviteeEmail == tokenEmailLower() &&
+                             resource.data.status == 'PENDING' &&
+                             request.resource.data.status in ['ACCEPTED', 'DECLINED'] &&
+                             (request.resource.data.status == 'DECLINED' || request.resource.data.acceptedByUid == request.auth.uid) &&
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
                            )
                          )
                        );
@@ -2430,13 +2874,7 @@ service cloud.firestore {
       allow list: if (resource.data.hasPublishedUnits == true && resource.data.archived == false) ||
                      (isVerifiedEmail() && request.auth.uid in resource.data.authorizedUids) ||
                      isAdmin();
-      allow create: if isValidId(propertyId) &&
-                       isValidProperty(request.resource.data) &&
-                       request.resource.data.ownerUid == request.auth.uid &&
-                       request.auth.uid in request.resource.data.authorizedUids &&
-                       request.resource.data.keys().hasAll(['orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'name', 'category', 'city', 'neighborhood', 'addressLine', 'description', 'imageRefs', 'archived', 'hasPublishedUnits', 'totalUnitsCount', 'occupiedUnitsCount', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'name', 'category', 'city', 'county', 'neighborhood', 'addressLine', 'description', 'waterMeterNumber', 'electricityMeterNumber', 'notes', 'imageRefs', 'archived', 'hasPublishedUnits', 'totalUnitsCount', 'occupiedUnitsCount', 'landlordVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'placeId', 'locationVerified', 'createdAt', 'updatedAt']) &&
-                       (isAdmin() || (hasVerifiedRole('LANDLORD') && isActiveOrgOwner(request.resource.data.orgId) && (!('landlordVerified' in request.resource.data) || request.resource.data.landlordVerified == false || loadOrg(request.resource.data.orgId).get('verified', false) == true)));
+      allow create: if isSignedIn() && canCreateProperty(propertyId);
       allow update: if canUpdateProperty(propertyId);
       allow delete: if isSignedIn() && isValidId(propertyId) && (
         isAdmin() ||
@@ -2452,21 +2890,29 @@ service cloud.firestore {
       allow list: if resource.data.published == true ||
                      (isVerifiedEmail() && (request.auth.uid in resource.data.authorizedUids || resource.data.get('currentTenantUid', '') == request.auth.uid)) ||
                      isAdmin();
-      allow create: if isValidId(unitId) &&
-                       isValidUnit(request.resource.data) &&
-                       request.auth.uid in request.resource.data.authorizedUids &&
-                       request.resource.data.keys().hasAll(['propertyId', 'propertyName', 'propertyCity', 'propertyCategory', 'orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'unitNumber', 'unitType', 'rentCents', 'depositCents', 'status', 'amenities', 'description', 'imageRefs', 'published', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['propertyId', 'propertyName', 'propertyCity', 'propertyCategory', 'orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'unitNumber', 'unitType', 'rentCents', 'depositCents', 'status', 'amenities', 'description', 'imageRefs', 'published', 'currentTenantUid', 'currentLeaseId', 'landlordVerified', 'mpesaPaybill', 'mpesaTill', 'mpesaAccountPrefix', 'latitude', 'longitude', 'formattedAddress', 'locationVerified', 'createdAt', 'updatedAt']) &&
-                       (isAdmin() || (hasVerifiedRole('LANDLORD') && request.resource.data.ownerUid == request.auth.uid && isActiveOrgOwner(request.resource.data.orgId) && (!('landlordVerified' in request.resource.data) || request.resource.data.landlordVerified == false || loadOrg(request.resource.data.orgId).get('verified', false) == true))) &&
-                       exists(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)) &&
-                       get(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)).data.orgId == request.resource.data.orgId &&
-                       get(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)).data.ownerUid == request.resource.data.ownerUid &&
-                       request.auth.uid in get(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)).data.authorizedUids;
+      allow create: if isSignedIn() && canCreateUnit(unitId);
       allow update: if canUpdateUnit(unitId);
       allow delete: if isSignedIn() && isValidId(unitId) && (
         isAdmin() ||
         (hasVerifiedRole('LANDLORD') && resource.data.ownerUid == request.auth.uid && isActiveOrgOwner(resource.data.orgId) && resource.data.status != 'OCCUPIED')
       );
+
+      match /maintenance_logs/{logId} {
+        allow get: if isSignedIn() && isValidId(logId) && (
+          canReadUnitMaintenanceLog(unitId) ||
+          (
+            isVerifiedEmail() &&
+            isActiveUserDoc(loadActiveUser()) &&
+            'MAINTENANCE_STAFF' in loadActiveUser().roles &&
+            exists(/databases/$(database)/documents/maintenance_requests/$(logId)) &&
+            get(/databases/$(database)/documents/maintenance_requests/$(logId)).data.assignedStaffUid == request.auth.uid
+          )
+        );
+        allow list: if isSignedIn() && canReadUnitMaintenanceLog(unitId);
+        allow create: if isSignedIn() && isValidId(logId) && canCreateUnitMaintenanceLog(unitId, logId);
+        allow update: if isSignedIn() && isValidId(logId) && canUpdateUnitMaintenanceLog(unitId, logId);
+        allow delete: if isAdmin() && isValidId(logId);
+      }
     }
 
     match /applications/{appId} {
@@ -2478,21 +2924,7 @@ service cloud.firestore {
         (isVerifiedEmail() && (resource.data.applicantUid == request.auth.uid || request.auth.uid in resource.data.authorizedUids)) ||
         isAdmin()
       );
-      allow create: if isValidId(appId) &&
-                       isValidApplication(request.resource.data) &&
-                       request.resource.data.applicantUid == request.auth.uid &&
-                       request.resource.data.status == 'SUBMITTED' &&
-                       request.resource.data.keys().hasAll(['unitId', 'unitNumber', 'propertyId', 'propertyName', 'orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'applicantUid', 'applicantName', 'applicantPhone', 'desiredMoveInDate', 'status', 'createdAt', 'updatedAt']) &&
-                       request.resource.data.keys().hasOnly(['unitId', 'unitNumber', 'propertyId', 'propertyName', 'orgId', 'ownerUid', 'managerUids', 'authorizedUids', 'applicantUid', 'applicantName', 'applicantPhone', 'applicantEmail', 'occupation', 'desiredMoveInDate', 'notes', 'reviewerNotes', 'status', 'createdAt', 'updatedAt']) &&
-                       (isAdmin() || hasVerifiedRole('TENANT')) &&
-                       orgActive(request.resource.data.orgId) &&
-                       exists(/databases/$(database)/documents/units/$(request.resource.data.unitId)) &&
-                       get(/databases/$(database)/documents/units/$(request.resource.data.unitId)).data.orgId == request.resource.data.orgId &&
-                       get(/databases/$(database)/documents/units/$(request.resource.data.unitId)).data.propertyId == request.resource.data.propertyId &&
-                       get(/databases/$(database)/documents/units/$(request.resource.data.unitId)).data.ownerUid == request.resource.data.ownerUid &&
-                       get(/databases/$(database)/documents/units/$(request.resource.data.unitId)).data.published == true &&
-                       get(/databases/$(database)/documents/units/$(request.resource.data.unitId)).data.status == 'AVAILABLE' &&
-                       request.resource.data.authorizedUids == get(/databases/$(database)/documents/units/$(request.resource.data.unitId)).data.authorizedUids;
+      allow create: if isSignedIn() && canCreateApplication(appId);
       allow update: if canUpdateApplication(appId);
       allow delete: if isAdmin() && isValidId(appId);
     }
@@ -2624,7 +3056,6 @@ service cloud.firestore {
       allow create: if isValidId(expenseId) &&
                        isValidExpense(request.resource.data) &&
                        request.resource.data.recordedByUid == request.auth.uid &&
-                       request.resource.data.keys().hasAll(['orgId', 'propertyId', 'propertyName', 'ownerUid', 'managerUids', 'authorizedUids', 'category', 'title', 'description', 'amountCents', 'expenseDateEpochMs', 'recordedByUid', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitId', 'ownerUid', 'managerUids', 'authorizedUids', 'category', 'title', 'description', 'amountCents', 'expenseDateEpochMs', 'documentRef', 'recordedByUid', 'createdAt', 'updatedAt']) &&
                        (isAdmin() || (hasAnyVerifiedRole(['LANDLORD', 'PROPERTY_MANAGER']) && request.auth.uid in request.resource.data.authorizedUids && isActiveOrgMember(request.resource.data.orgId))) &&
                        exists(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)) &&
@@ -2670,7 +3101,6 @@ service cloud.firestore {
                        (isActiveAccount() || isAdmin()) &&
                        request.auth.uid in request.resource.data.participantUids &&
                        request.resource.data.lastSenderUid == request.auth.uid &&
-                       request.resource.data.keys().hasAll(['orgId', 'propertyId', 'propertyName', 'participantUids', 'subject', 'lastMessagePreview', 'lastSenderUid', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'unitNumber', 'participantUids', 'subject', 'lastMessagePreview', 'lastSenderUid', 'createdAt', 'updatedAt']) &&
                        exists(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)) &&
                        get(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)).data.orgId == request.resource.data.orgId;
@@ -2682,10 +3112,6 @@ service cloud.firestore {
                          (
                            isActiveAccount() &&
                            request.auth.uid in resource.data.participantUids &&
-                           request.resource.data.orgId == resource.data.orgId &&
-                           request.resource.data.propertyId == resource.data.propertyId &&
-                           request.resource.data.participantUids == resource.data.participantUids &&
-                           request.resource.data.createdAt == resource.data.createdAt &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessagePreview', 'lastSenderUid', 'updatedAt'])
                          )
                        );
@@ -2706,7 +3132,6 @@ service cloud.firestore {
                          request.resource.data.convId == convId &&
                          request.resource.data.senderUid == request.auth.uid &&
                          request.auth.uid in request.resource.data.participantUids &&
-                         request.resource.data.keys().hasAll(['convId', 'participantUids', 'senderUid', 'senderName', 'body', 'readByUids', 'createdAt']) &&
                          request.resource.data.keys().hasOnly(['convId', 'participantUids', 'senderUid', 'senderName', 'body', 'readByUids', 'createdAt']) &&
                          exists(/databases/$(database)/documents/conversations/$(convId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participantUids;
@@ -2718,11 +3143,6 @@ service cloud.firestore {
                            (
                              isActiveAccount() &&
                              request.auth.uid in resource.data.participantUids &&
-                             request.resource.data.convId == resource.data.convId &&
-                             request.resource.data.participantUids == resource.data.participantUids &&
-                             request.resource.data.senderUid == resource.data.senderUid &&
-                             request.resource.data.createdAt == resource.data.createdAt &&
-                             request.resource.data.body == resource.data.body &&
                              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readByUids'])
                            )
                          );
@@ -2742,7 +3162,6 @@ service cloud.firestore {
       allow create: if isValidId(annId) &&
                        isValidAnnouncement(request.resource.data) &&
                        request.resource.data.authorUid == request.auth.uid &&
-                       request.resource.data.keys().hasAll(['orgId', 'propertyId', 'propertyName', 'ownerUid', 'authorizedUids', 'targetUids', 'title', 'body', 'authorUid', 'authorName', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly(['orgId', 'propertyId', 'propertyName', 'ownerUid', 'authorizedUids', 'targetUids', 'title', 'body', 'authorUid', 'authorName', 'createdAt', 'updatedAt']) &&
                        (isAdmin() || (hasAnyVerifiedRole(['LANDLORD', 'PROPERTY_MANAGER']) && request.auth.uid in request.resource.data.authorizedUids && isActiveOrgMember(request.resource.data.orgId))) &&
                        exists(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)) &&
@@ -2758,11 +3177,6 @@ service cloud.firestore {
                            hasAnyVerifiedRole(['LANDLORD', 'PROPERTY_MANAGER']) &&
                            request.auth.uid in resource.data.authorizedUids &&
                            isActiveOrgMember(resource.data.orgId) &&
-                           request.resource.data.orgId == resource.data.orgId &&
-                           request.resource.data.propertyId == resource.data.propertyId &&
-                           request.resource.data.ownerUid == resource.data.ownerUid &&
-                           request.resource.data.authorUid == resource.data.authorUid &&
-                           request.resource.data.createdAt == resource.data.createdAt &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'body', 'targetUids', 'updatedAt'])
                          )
                        );
@@ -2786,7 +3200,6 @@ service cloud.firestore {
                        (isActiveAccount() || isAdmin()) &&
                        request.resource.data.senderUid == request.auth.uid &&
                        request.resource.data.read == false &&
-                       request.resource.data.keys().hasAll(['recipientUid', 'senderUid', 'orgId', 'type', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly(['recipientUid', 'senderUid', 'orgId', 'type', 'title', 'body', 'relatedEntityId', 'read', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() &&
                        isValidId(notifId) &&
@@ -2796,11 +3209,6 @@ service cloud.firestore {
                          (
                            isActiveAccount() &&
                            resource.data.recipientUid == request.auth.uid &&
-                           request.resource.data.recipientUid == resource.data.recipientUid &&
-                           request.resource.data.senderUid == resource.data.senderUid &&
-                           request.resource.data.orgId == resource.data.orgId &&
-                           request.resource.data.type == resource.data.type &&
-                           request.resource.data.createdAt == resource.data.createdAt &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'updatedAt'])
                          )
                        );
@@ -2829,7 +3237,6 @@ service cloud.firestore {
                          isAdmin() ||
                          (isActiveAccount() && (isOrgMember(request.resource.data.orgId) || request.resource.data.orgId == ('user_' + request.auth.uid)))
                        ) &&
-                       request.resource.data.keys().hasAll(['orgId', 'actorUid', 'actorName', 'action', 'entityType', 'entityId', 'details', 'createdAt']) &&
                        request.resource.data.keys().hasOnly(['orgId', 'actorUid', 'actorName', 'action', 'entityType', 'entityId', 'details', 'createdAt']);
       allow update, delete: if false;
     }
@@ -2848,7 +3255,6 @@ service cloud.firestore {
                        (isActiveAccount() || isAdmin()) &&
                        request.resource.data.reporterUid == request.auth.uid &&
                        request.resource.data.status == 'OPEN' &&
-                       request.resource.data.keys().hasAll(['reporterUid', 'reporterName', 'orgId', 'category', 'title', 'description', 'status', 'createdAt', 'updatedAt']) &&
                        request.resource.data.keys().hasOnly(['reporterUid', 'reporterName', 'orgId', 'category', 'title', 'description', 'status', 'adminNotes', 'createdAt', 'updatedAt']);
       allow update: if isAdmin() &&
                        isValidId(issueId) &&
@@ -2862,16 +3268,26 @@ service cloud.firestore {
 
     match /scanned_documents/{docId} {
       allow get: if isSignedIn() && isValidId(docId) && (
-        canReadTenantOrOrgRecord(
-          resource.data,
-          (resource.data.get('tenantVisible', false) == true) ? resource.data.get('tenantUid', '') : ''
+        (
+          resource.data.get('storageScope', 'UNIT_VAULT') == 'ACCOUNT_VAULT' &&
+          isVerifiedEmail() &&
+          resource.data.ownerUid == request.auth.uid &&
+          request.auth.uid in resource.data.authorizedUids
+        ) ||
+        (
+          resource.data.get('storageScope', 'UNIT_VAULT') == 'UNIT_VAULT' &&
+          canReadTenantOrOrgRecord(
+            resource.data,
+            (resource.data.get('tenantVisible', false) == true) ? resource.data.get('tenantUid', '') : ''
+          )
         ) ||
         isAdmin()
       );
       allow list: if isSignedIn() && (
         (isVerifiedEmail() && (
           request.auth.uid in resource.data.authorizedUids ||
-          (resource.data.get('tenantUid', '') == request.auth.uid && resource.data.get('tenantVisible', false) == true)
+          (resource.data.get('tenantUid', '') == request.auth.uid && resource.data.get('tenantVisible', false) == true) ||
+          (resource.data.get('storageScope', 'UNIT_VAULT') == 'ACCOUNT_VAULT' && resource.data.ownerUid == request.auth.uid)
         )) ||
         isAdmin()
       );
@@ -2880,12 +3296,21 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(docId) && (
         isAdmin() ||
         (
+          isVerifiedEmail() &&
+          resource.data.get('storageScope', 'UNIT_VAULT') == 'ACCOUNT_VAULT' &&
+          resource.data.ownerUid == request.auth.uid &&
+          resource.data.uploadedByUid == request.auth.uid &&
+          request.auth.uid in resource.data.authorizedUids
+        ) ||
+        (
+          resource.data.get('storageScope', 'UNIT_VAULT') == 'UNIT_VAULT' &&
           hasAnyVerifiedRole(['LANDLORD', 'PROPERTY_MANAGER']) &&
           request.auth.uid in resource.data.authorizedUids &&
           (resource.data.ownerUid == request.auth.uid || resource.data.uploadedByUid == request.auth.uid) &&
           isActiveOrgMember(resource.data.orgId)
         ) ||
         (
+          resource.data.get('storageScope', 'UNIT_VAULT') == 'UNIT_VAULT' &&
           hasVerifiedRole('TENANT') &&
           resource.data.uploadedByUid == request.auth.uid &&
           resource.data.get('tenantUid', '') == request.auth.uid
@@ -2916,6 +3341,40 @@ service cloud.firestore {
         isAdmin() ||
         (isVerifiedEmail() && isActiveAccount() && resource.data.authorUid == request.auth.uid)
       );
+    }
+
+    match /payment_receipts/{receiptId} {
+      allow get: if isSignedIn() && isValidId(receiptId) && (
+        isAdmin() ||
+        canReadTenantOrOrgRecord(
+          resource.data,
+          (resource.data.status == 'ISSUED') ? resource.data.tenantUid : ''
+        )
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (isVerifiedEmail() && (
+          request.auth.uid in resource.data.authorizedUids ||
+          (resource.data.tenantUid == request.auth.uid && resource.data.status == 'ISSUED')
+        ))
+      );
+      allow create: if isSignedIn() && canCreatePaymentReceipt(receiptId);
+      allow update: if canUpdatePaymentReceipt(receiptId);
+      allow delete: if isAdmin() && isValidId(receiptId);
+    }
+
+    match /kyc_submissions/{submissionId} {
+      allow get: if isSignedIn() && isValidId(submissionId) && (
+        isAdmin() ||
+        (isVerifiedEmail() && isActiveAccount() && resource.data.applicantUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (isVerifiedEmail() && resource.data.applicantUid == request.auth.uid)
+      );
+      allow create: if isSignedIn() && canCreateKycSubmission(submissionId);
+      allow update: if isSignedIn() && canReviewKycSubmission(submissionId);
+      allow delete: if isAdmin() && isValidId(submissionId);
     }
   }
 }

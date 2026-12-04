@@ -7,13 +7,25 @@ import com.example.data.firebase.handleFirestoreError
 import com.example.data.performance.PerformanceMonitor
 import com.example.domain.model.AppNotification
 import com.example.domain.model.AuditLog
+import com.example.domain.model.DocumentOcrSource
+import com.example.domain.model.DocumentStorageScope
+import com.example.domain.model.DocumentType
 import com.example.domain.model.InviteStatus
+import com.example.domain.model.KycStatus
+import com.example.domain.model.KycSubmission
+import com.example.domain.model.KycSubmissionType
 import com.example.domain.model.NotificationType
 import com.example.domain.model.Organization
+import com.example.domain.model.OwnershipProofCategory
+import com.example.domain.model.OwnershipVerificationStatus
 import com.example.domain.model.ReportedIssue
 import com.example.domain.model.RoleInvite
+import com.example.domain.model.ScanFilterMode
+import com.example.domain.model.ScannedDocument
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
+import com.example.domain.finance.IdOcrMatchResult
+import com.example.domain.security.IdentityVerificationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -331,12 +343,36 @@ class UserOrgRepository(
         emergencyContactPhone: String?,
         notifyRentDue: Boolean,
         notifyMaintenance: Boolean,
-        notifyAnnouncements: Boolean
+        notifyAnnouncements: Boolean,
+        currentProfile: UserProfile? = null
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val path = "users/$uid"
         return try {
             require(fullName.trim().length in 1..100) { "Full name must be 1-100 characters" }
+            val cleanPhone = phoneNumber?.let { IdentityVerificationHelper.formatCanonicalKenyanPhone(it) }
+                ?.takeIf { it.isNotBlank() }
+            if (cleanPhone != null) {
+                require(IdentityVerificationHelper.isValidKenyanPhone(cleanPhone)) {
+                    "Enter a valid Kenyan phone number (+254 or 07/01)."
+                }
+            }
+            val cleanEmergencyName = emergencyContactName?.trim()?.take(100)?.takeIf { it.isNotBlank() }
+            val cleanEmergencyPhone = emergencyContactPhone?.let { IdentityVerificationHelper.formatCanonicalKenyanPhone(it) }
+                ?.takeIf { it.isNotBlank() }
+            if (cleanEmergencyPhone != null) {
+                require(IdentityVerificationHelper.isValidKenyanPhone(cleanEmergencyPhone)) {
+                    "Enter a valid Kenyan emergency contact phone (+254 or 07/01)."
+                }
+            }
+            val normalizedId = idNumber?.let { IdentityVerificationHelper.normalizeIdNumber(it) }
+                ?.takeIf { it.isNotBlank() }
+            if (normalizedId != null) {
+                require(IdentityVerificationHelper.isValidNationalIdOrPassport(normalizedId)) {
+                    "Enter a valid Kenyan National ID (6-9 digits) or Passport number."
+                }
+            }
+
             val updates = mutableMapOf<String, Any>(
                 "fullName" to fullName.trim().take(100),
                 "notifyRentDue" to notifyRentDue,
@@ -344,10 +380,21 @@ class UserOrgRepository(
                 "notifyAnnouncements" to notifyAnnouncements,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (!phoneNumber.isNullOrBlank()) updates["phoneNumber"] = phoneNumber.trim().take(30)
-            if (!idNumber.isNullOrBlank()) updates["idNumber"] = idNumber.trim().take(40)
-            if (!emergencyContactName.isNullOrBlank()) updates["emergencyContactName"] = emergencyContactName.trim().take(100)
-            if (!emergencyContactPhone.isNullOrBlank()) updates["emergencyContactPhone"] = emergencyContactPhone.trim().take(30)
+            if (cleanPhone != null) updates["phoneNumber"] = cleanPhone.take(30)
+            if (cleanEmergencyName != null) updates["emergencyContactName"] = cleanEmergencyName
+            if (cleanEmergencyPhone != null) updates["emergencyContactPhone"] = cleanEmergencyPhone.take(30)
+
+            if (normalizedId != null) {
+                val prevId = IdentityVerificationHelper.normalizeIdNumber(currentProfile?.idNumber)
+                if (normalizedId != prevId) {
+                    updates["idNumber"] = normalizedId.take(40)
+                    // Changing ID number invalidates prior verification until a fresh ML Kit ID scan is submitted.
+                    if (currentProfile != null && currentProfile.kycStatusEnum() != KycStatus.UNVERIFIED) {
+                        updates["kycStatus"] = KycStatus.UNVERIFIED.name
+                        updates["idOcrMatched"] = false
+                    }
+                }
+            }
 
             db.collection("users").document(uid).update(updates).await()
             Result.success(Unit)
@@ -763,6 +810,12 @@ class UserOrgRepository(
 
                 val updates = mutableMapOf<String, Any>(
                     "verified" to verified,
+                    "ownershipStatus" to if (verified) {
+                        OwnershipVerificationStatus.VERIFIED.name
+                    } else {
+                        OwnershipVerificationStatus.UNVERIFIED.name
+                    },
+                    "paybillVerified" to verified,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (verified) {
@@ -774,7 +827,7 @@ class UserOrgRepository(
                 }
                 db.collection("organizations").document(cleanOrgId).update(updates).await()
 
-                // Propagate verified badge to all properties and units owned by this org
+                // Propagate verified & Paybill badges to all properties and units owned by this org
                 val propsSnap = db.collection("properties").whereEqualTo("orgId", cleanOrgId).get().await()
                 val unitsSnap = db.collection("units").whereEqualTo("orgId", cleanOrgId).get().await()
                 val allRefs = propsSnap.documents.map { it.reference } + unitsSnap.documents.map { it.reference }
@@ -785,6 +838,7 @@ class UserOrgRepository(
                             ref,
                             mapOf(
                                 "landlordVerified" to verified,
+                                "paybillVerified" to verified,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
@@ -828,10 +882,21 @@ class UserOrgRepository(
             require(cleanOrgId.isNotBlank()) { "Organization ID is required" }
             val cleanPaybill = paybill?.trim()?.take(20)?.takeIf { it.isNotBlank() }
             val cleanTill = till?.trim()?.take(20)?.takeIf { it.isNotBlank() }
+            if (cleanPaybill != null) {
+                require(IdentityVerificationHelper.isValidMpesaShortcode(cleanPaybill)) {
+                    "Enter a valid 5–7 digit M-Pesa Paybill number."
+                }
+            }
+            if (cleanTill != null) {
+                require(IdentityVerificationHelper.isValidMpesaShortcode(cleanTill)) {
+                    "Enter a valid 5–7 digit M-Pesa Buy Goods Till number."
+                }
+            }
             db.collection("organizations").document(cleanOrgId).update(
                 mapOf(
                     "mpesaPaybill" to (cleanPaybill ?: FieldValue.delete()),
                     "mpesaTill" to (cleanTill ?: FieldValue.delete()),
+                    "paybillVerified" to false,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -850,6 +915,489 @@ class UserOrgRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    fun observeMyKycSubmissions(userId: String): Flow<List<KycSubmission>> {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) return flowOf(emptyList())
+        val path = "kyc_submissions"
+        return flow {
+            emitAll(
+                db.collection(path)
+                    .whereEqualTo("applicantUid", cleanUid)
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjects(KycSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .sortedByDescending { it.submittedAtEpochMs }
+                    }
+                    .catch { error ->
+                        val fsErr = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsErr == null && error is CancellationException) throw error
+                        val ex = fsErr ?: (error as? Exception)
+                        if (ex != null && auth.currentUser?.uid == cleanUid) {
+                            handleFirestoreError(ex, OperationType.LIST, path)
+                        }
+                        throw error
+                    }
+            )
+        }
+    }
+
+    fun observeAllKycSubmissionsForAdmin(): Flow<List<KycSubmission>> {
+        val path = "kyc_submissions"
+        return flow {
+            if (!isBootstrappedAdminEmail()) {
+                emit(emptyList())
+                return@flow
+            }
+            emitAll(
+                db.collection(path)
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjects(KycSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            .sortedWith(
+                                compareBy<KycSubmission> { it.status != KycStatus.PENDING_ADMIN_REVIEW.name }
+                                    .thenByDescending { it.submittedAtEpochMs }
+                            )
+                    }
+                    .catch { error ->
+                        val fsErr = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsErr == null && error is CancellationException) throw error
+                        val ex = fsErr ?: (error as? Exception)
+                        if (ex != null && auth.currentUser != null) {
+                            handleFirestoreError(ex, OperationType.LIST, path)
+                        }
+                        throw error
+                    }
+            )
+        }
+    }
+
+    suspend fun submitIdentityKyc(
+        profile: UserProfile,
+        fullName: String,
+        phoneNumber: String,
+        emergencyContactName: String,
+        emergencyContactPhone: String,
+        idNumber: String,
+        pageImageRefs: List<String>,
+        ocrMatch: IdOcrMatchResult,
+        ocrExtractedText: String?,
+        filterMode: ScanFilterMode = ScanFilterMode.CRISP_DOCUMENT
+    ): Result<KycStatus> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val path = "kyc_submissions"
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_submit_identity_kyc",
+            attributes = mapOf("ocr_matched" to ocrMatch.matched.toString())
+        ) {
+            try {
+                val cleanName = fullName.trim().take(100)
+                require(cleanName.isNotEmpty()) { "Enter your legal full name." }
+                val canonPhone = IdentityVerificationHelper.formatCanonicalKenyanPhone(phoneNumber)
+                require(IdentityVerificationHelper.isValidKenyanPhone(canonPhone)) {
+                    "Enter a valid Kenyan mobile number (+254 or 07/01)."
+                }
+                val cleanEmergencyName = emergencyContactName.trim().take(100)
+                require(cleanEmergencyName.length >= 2) { "Enter your emergency contact's full name." }
+                val canonEmergencyPhone = IdentityVerificationHelper.formatCanonicalKenyanPhone(emergencyContactPhone)
+                require(IdentityVerificationHelper.isValidKenyanPhone(canonEmergencyPhone)) {
+                    "Enter a valid Kenyan phone number for your emergency contact."
+                }
+                val cleanId = IdentityVerificationHelper.normalizeIdNumber(idNumber)
+                require(IdentityVerificationHelper.isValidNationalIdOrPassport(cleanId)) {
+                    "Enter a valid Kenyan National ID (6–9 digits) or Passport number."
+                }
+                require(pageImageRefs.isNotEmpty() && pageImageRefs.size <= ScannedDocument.MAX_PAGES) {
+                    "Scan between 1 and ${ScannedDocument.MAX_PAGES} clear pages of your ID."
+                }
+                require(
+                    pageImageRefs.all {
+                        it.startsWith("data:image/jpeg;base64,") && it.length <= ScannedDocument.MAX_SINGLE_PAGE_CHARS
+                    } && pageImageRefs.sumOf { it.length } <= ScannedDocument.MAX_TOTAL_PAYLOAD_CHARS
+                ) {
+                    "Scanned ID pages exceed the compressed JPEG budget."
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val nextStatus = if (ocrMatch.matched) {
+                    KycStatus.OCR_VERIFIED
+                } else {
+                    KycStatus.PENDING_ADMIN_REVIEW
+                }
+                val uploaderRole = profile.activeRoleEnum()
+                    .takeIf { it.name in profile.roles }
+                    ?: profile.roleEnums().firstOrNull()
+                    ?: UserRole.TENANT
+                val isTenant = uploaderRole == UserRole.TENANT
+
+                val scanDocRef = db.collection("scanned_documents").document()
+                val kycRef = db.collection("kyc_submissions").document()
+                val maskedId = IdentityVerificationHelper.maskIdNumber(cleanId)
+                val digest = IdentityVerificationHelper.hashIdDigest(uid, cleanId)
+
+                val scanDoc = ScannedDocument(
+                    id = scanDocRef.id,
+                    orgId = "",
+                    propertyId = "",
+                    propertyName = "",
+                    unitId = "",
+                    unitNumber = "",
+                    ownerUid = uid,
+                    managerUids = emptyList(),
+                    authorizedUids = listOf(uid),
+                    leaseId = null,
+                    tenantUid = if (isTenant) uid else null,
+                    tenantName = if (isTenant) cleanName else null,
+                    paymentId = null,
+                    expenseId = null,
+                    storageScope = DocumentStorageScope.ACCOUNT_VAULT.name,
+                    ocrSource = DocumentOcrSource.ML_KIT.name,
+                    documentType = DocumentType.TENANT_ID_KYC.name,
+                    title = "Identity KYC • $maskedId".take(140),
+                    notes = if (ocrMatch.matched) {
+                        "ML Kit OCR matched submitted ID ($maskedId)."
+                    } else {
+                        "Submitted for manual admin KYC verification ($maskedId)."
+                    },
+                    filterMode = filterMode.name,
+                    pageImageRefs = pageImageRefs,
+                    extractedReference = maskedId,
+                    extractedSummary = ocrExtractedText?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+                    aiExtracted = true,
+                    tenantVisible = isTenant,
+                    uploadedByUid = uid,
+                    uploadedByName = cleanName,
+                    uploadedByRole = uploaderRole.name
+                )
+
+                val submission = KycSubmission(
+                    id = kycRef.id,
+                    applicantUid = uid,
+                    applicantName = cleanName,
+                    applicantEmail = profile.email.ifBlank { auth.currentUser?.email.orEmpty() }.trim().lowercase(),
+                    applicantPhone = canonPhone,
+                    submissionType = KycSubmissionType.IDENTITY_KYC.name,
+                    idNumberMasked = maskedId,
+                    idNumberHash = digest,
+                    ocrMatched = ocrMatch.matched,
+                    ocrMatchedCandidate = ocrMatch.matchedCandidate?.take(40),
+                    ocrExtractedText = ocrExtractedText?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+                    scanDocId = scanDocRef.id,
+                    pageImageRefs = pageImageRefs,
+                    status = nextStatus.name,
+                    submittedAtEpochMs = nowMs
+                )
+
+                val userUpdates = mapOf<String, Any>(
+                    "fullName" to cleanName,
+                    "phoneNumber" to canonPhone.take(30),
+                    "emergencyContactName" to cleanEmergencyName,
+                    "emergencyContactPhone" to canonEmergencyPhone.take(30),
+                    "idNumber" to cleanId.take(40),
+                    "kycStatus" to nextStatus.name,
+                    "idOcrMatched" to ocrMatch.matched,
+                    "idScanDocId" to scanDocRef.id,
+                    "kycSubmittedAtEpochMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+
+                val batch = db.batch()
+                batch.set(scanDocRef, scanDoc.toCreateMap())
+                batch.set(kycRef, submission.toCreateMap())
+                batch.update(db.collection("users").document(uid), userUpdates)
+                batch.commit().await()
+
+                writeAuditLogSafe(
+                    orgId = profile.activeOrgId ?: "user_$uid",
+                    actorUid = uid,
+                    actorName = cleanName,
+                    action = "SUBMIT_IDENTITY_KYC",
+                    entityType = "KycSubmission",
+                    entityId = kycRef.id,
+                    details = "Submitted ID KYC ($maskedId) -> ${nextStatus.label} (ocrMatched=${ocrMatch.matched})"
+                )
+                Result.success(nextStatus)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, path)
+                Result.failure(e)
+            }
+        }
+    }
+
+    suspend fun submitLandlordOwnershipKyc(
+        profile: UserProfile,
+        org: Organization,
+        proofCategory: OwnershipProofCategory,
+        mpesaPaybill: String?,
+        mpesaTill: String?,
+        pageImageRefs: List<String>,
+        ocrExtractedText: String? = null,
+        filterMode: ScanFilterMode = ScanFilterMode.CRISP_DOCUMENT
+    ): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val path = "kyc_submissions"
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_submit_ownership_kyc",
+            attributes = mapOf("category" to proofCategory.name)
+        ) {
+            try {
+                require(org.id.isNotBlank() && org.ownerUid == uid) {
+                    "Only the organization owner can submit ownership & M-Pesa verification."
+                }
+                val cleanPaybill = mpesaPaybill?.trim()?.take(20)?.takeIf { it.isNotBlank() }
+                val cleanTill = mpesaTill?.trim()?.take(20)?.takeIf { it.isNotBlank() }
+                require(IdentityVerificationHelper.isValidShortcodePair(cleanPaybill, cleanTill)) {
+                    "Enter a valid 5–7 digit M-Pesa Paybill or Buy Goods Till number."
+                }
+                val primaryShortcode = cleanPaybill ?: cleanTill!!
+                require(pageImageRefs.isNotEmpty() && pageImageRefs.size <= ScannedDocument.MAX_PAGES) {
+                    "Attach between 1 and ${ScannedDocument.MAX_PAGES} scanned proof pages."
+                }
+                require(
+                    pageImageRefs.all {
+                        it.startsWith("data:image/jpeg;base64,") && it.length <= ScannedDocument.MAX_SINGLE_PAGE_CHARS
+                    } && pageImageRefs.sumOf { it.length } <= ScannedDocument.MAX_TOTAL_PAYLOAD_CHARS
+                ) {
+                    "Scanned proof pages exceed the compressed JPEG budget."
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val actorName = profile.fullName.trim().ifBlank { "Organization Owner" }.take(100)
+                val actorPhone = profile.phoneNumber?.takeIf { it.isNotBlank() } ?: "+254700000000"
+                val idSeed = profile.idNumber?.takeIf { it.isNotBlank() } ?: org.id
+                val maskedId = if (!profile.idNumber.isNullOrBlank()) {
+                    IdentityVerificationHelper.maskIdNumber(profile.idNumber)
+                } else {
+                    "ORG-${org.id.takeLast(4).uppercase()}"
+                }
+                val digest = IdentityVerificationHelper.hashIdDigest(uid, idSeed)
+                val uploaderRole = profile.activeRoleEnum()
+                    .takeIf { it.name in profile.roles }
+                    ?: profile.roleEnums().firstOrNull()
+                    ?: UserRole.LANDLORD
+
+                val scanDocRef = db.collection("scanned_documents").document()
+                val kycRef = db.collection("kyc_submissions").document()
+
+                val scanDoc = ScannedDocument(
+                    id = scanDocRef.id,
+                    orgId = "",
+                    propertyId = "",
+                    propertyName = "",
+                    unitId = "",
+                    unitNumber = "",
+                    ownerUid = uid,
+                    managerUids = emptyList(),
+                    authorizedUids = listOf(uid),
+                    leaseId = null,
+                    tenantUid = null,
+                    tenantName = null,
+                    paymentId = null,
+                    expenseId = null,
+                    storageScope = DocumentStorageScope.ACCOUNT_VAULT.name,
+                    ocrSource = DocumentOcrSource.ML_KIT.name,
+                    documentType = DocumentType.OTHER.name,
+                    title = "${proofCategory.label} • ${org.name}".take(140),
+                    notes = "Ownership & M-Pesa shortcode ($primaryShortcode) proof submitted for Admin verification.",
+                    filterMode = filterMode.name,
+                    pageImageRefs = pageImageRefs,
+                    extractedReference = primaryShortcode,
+                    extractedSummary = ocrExtractedText?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+                    aiExtracted = !ocrExtractedText.isNullOrBlank(),
+                    tenantVisible = false,
+                    uploadedByUid = uid,
+                    uploadedByName = actorName,
+                    uploadedByRole = uploaderRole.name
+                )
+
+                val submission = KycSubmission(
+                    id = kycRef.id,
+                    applicantUid = uid,
+                    applicantName = actorName,
+                    applicantEmail = profile.email.ifBlank { auth.currentUser?.email.orEmpty() }.trim().lowercase(),
+                    applicantPhone = actorPhone,
+                    submissionType = KycSubmissionType.LANDLORD_OWNERSHIP_KYC.name,
+                    idNumberMasked = maskedId,
+                    idNumberHash = digest,
+                    ocrMatched = false,
+                    ocrExtractedText = ocrExtractedText?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+                    scanDocId = scanDocRef.id,
+                    pageImageRefs = pageImageRefs,
+                    orgId = org.id,
+                    orgName = org.name.take(120),
+                    ownershipProofCategory = proofCategory.name,
+                    mpesaShortcode = primaryShortcode,
+                    status = KycStatus.PENDING_ADMIN_REVIEW.name,
+                    submittedAtEpochMs = nowMs
+                )
+
+                val orgUpdates = mapOf<String, Any>(
+                    "mpesaPaybill" to (cleanPaybill ?: FieldValue.delete()),
+                    "mpesaTill" to (cleanTill ?: FieldValue.delete()),
+                    "ownershipStatus" to OwnershipVerificationStatus.PENDING_REVIEW.name,
+                    "paybillVerified" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+
+                val batch = db.batch()
+                batch.set(scanDocRef, scanDoc.toCreateMap())
+                batch.set(kycRef, submission.toCreateMap())
+                batch.update(db.collection("organizations").document(org.id), orgUpdates)
+                batch.commit().await()
+
+                writeAuditLogSafe(
+                    orgId = org.id,
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = "SUBMIT_OWNERSHIP_KYC",
+                    entityType = "KycSubmission",
+                    entityId = kycRef.id,
+                    details = "Submitted ${proofCategory.label} & M-Pesa $primaryShortcode for ${org.name}"
+                )
+                Result.success(kycRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, path)
+                Result.failure(e)
+            }
+        }
+    }
+
+    suspend fun reviewKycSubmission(
+        submission: KycSubmission,
+        approve: Boolean,
+        reviewNote: String?,
+        actorName: String = "Administrator"
+    ): Result<Unit> {
+        val path = "kyc_submissions/${submission.id}"
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_admin_review_kyc",
+            attributes = mapOf("approve" to approve.toString(), "type" to submission.submissionType)
+        ) {
+            try {
+                val uid = requireUserId()
+                if (!isBootstrappedAdminEmail()) {
+                    return@traceResultOperation Result.failure(
+                        SecurityException("Administrator access is required to review KYC submissions.")
+                    )
+                }
+                require(submission.id.isNotBlank()) { "Submission ID is required" }
+                val cleanNote = reviewNote?.trim()?.take(400)?.takeIf { it.isNotBlank() }
+                if (!approve && (cleanNote == null || cleanNote.length < 3)) {
+                    return@traceResultOperation Result.failure(
+                        IllegalArgumentException("Enter a rejection reason (at least 3 characters).")
+                    )
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val nextStatus = if (approve) KycStatus.ADMIN_APPROVED else KycStatus.REJECTED
+
+                val submissionUpdates = mutableMapOf<String, Any>(
+                    "status" to nextStatus.name,
+                    "reviewedAtEpochMs" to nowMs,
+                    "reviewedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                submissionUpdates["reviewNote"] = cleanNote ?: FieldValue.delete()
+                db.collection("kyc_submissions").document(submission.id).update(submissionUpdates).await()
+
+                if (submission.submissionTypeEnum() == KycSubmissionType.IDENTITY_KYC) {
+                    val userUpdates = mutableMapOf<String, Any>(
+                        "kycStatus" to nextStatus.name,
+                        "kycReviewedAtEpochMs" to nowMs,
+                        "kycReviewedByUid" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    userUpdates["kycReviewNote"] = cleanNote ?: FieldValue.delete()
+                    db.collection("users").document(submission.applicantUid).update(userUpdates).await()
+                } else {
+                    val targetOrgId = submission.orgId?.trim().orEmpty()
+                    if (targetOrgId.isNotBlank()) {
+                        val orgUpdates = mutableMapOf<String, Any>(
+                            "verified" to approve,
+                            "ownershipStatus" to if (approve) {
+                                OwnershipVerificationStatus.VERIFIED.name
+                            } else {
+                                OwnershipVerificationStatus.REJECTED.name
+                            },
+                            "paybillVerified" to approve,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (approve) {
+                            orgUpdates["verifiedAtEpochMs"] = nowMs
+                            orgUpdates["verifiedByUid"] = uid
+                        } else {
+                            orgUpdates["verifiedAtEpochMs"] = FieldValue.delete()
+                            orgUpdates["verifiedByUid"] = FieldValue.delete()
+                        }
+                        db.collection("organizations").document(targetOrgId).update(orgUpdates).await()
+
+                        val propsSnap = db.collection("properties").whereEqualTo("orgId", targetOrgId).get().await()
+                        val unitsSnap = db.collection("units").whereEqualTo("orgId", targetOrgId).get().await()
+                        val allRefs = propsSnap.documents.map { it.reference } + unitsSnap.documents.map { it.reference }
+                        allRefs.chunked(400).forEach { chunk ->
+                            val batch = db.batch()
+                            chunk.forEach { ref ->
+                                batch.update(
+                                    ref,
+                                    mapOf(
+                                        "landlordVerified" to approve,
+                                        "paybillVerified" to approve,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                            batch.commit().await()
+                        }
+                    }
+                }
+
+                db.collection("notifications").document().set(
+                    AppNotification(
+                        recipientUid = submission.applicantUid,
+                        senderUid = uid,
+                        orgId = submission.orgId ?: "user_${submission.applicantUid}",
+                        type = NotificationType.ANNOUNCEMENT.name,
+                        title = if (approve) {
+                            "${submission.submissionTypeEnum().label} Approved"
+                        } else {
+                            "${submission.submissionTypeEnum().label} Rejected"
+                        },
+                        body = if (approve) {
+                            "Your ${submission.submissionTypeEnum().label} verification has been approved.${cleanNote?.let { " Note: $it" } ?: ""}"
+                        } else {
+                            "Action needed on ${submission.submissionTypeEnum().label}: $cleanNote"
+                        }.take(500),
+                        relatedEntityId = submission.id,
+                        read = false
+                    ).toCreateMap()
+                ).await()
+
+                writeAuditLogSafe(
+                    orgId = submission.orgId ?: "user_${submission.applicantUid}",
+                    actorUid = uid,
+                    actorName = actorName,
+                    action = if (approve) "APPROVE_KYC_SUBMISSION" else "REJECT_KYC_SUBMISSION",
+                    entityType = "KycSubmission",
+                    entityId = submission.id,
+                    details = "${submission.submissionTypeEnum().label} for ${submission.applicantName}: ${nextStatus.name}${cleanNote?.let { " ($it)" } ?: ""}"
+                )
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                Result.failure(e)
+            }
         }
     }
 

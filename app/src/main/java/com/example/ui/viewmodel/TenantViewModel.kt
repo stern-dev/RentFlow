@@ -20,6 +20,8 @@ import com.example.domain.finance.TenantPaymentHistorySummary
 import com.example.domain.finance.TenantPaymentTrendsSummary
 import com.example.domain.location.BuildingLocationResolver
 import com.example.domain.location.ResolvedBuildingLocation
+import com.example.domain.maintenance.UnitMaintenanceHistoryEngine
+import com.example.domain.maintenance.UnitMaintenanceHistoryItem
 import com.example.domain.model.Announcement
 import com.example.domain.model.AnnotationColor
 import com.example.domain.model.AnnotationType
@@ -27,6 +29,8 @@ import com.example.domain.model.AnnotationVisibility
 import com.example.domain.model.DepositSettlement
 import com.example.domain.model.DigitalSignature
 import com.example.domain.model.DocumentAnnotation
+import com.example.domain.model.DocumentOcrSource
+import com.example.domain.model.DocumentStorageScope
 import com.example.domain.model.DocumentType
 import com.example.domain.model.Invoice
 import com.example.domain.model.InvoiceStatus
@@ -46,7 +50,9 @@ import com.example.domain.model.PaymentVerificationSource
 import com.example.domain.model.RentalUnit
 import com.example.domain.model.ScanFilterMode
 import com.example.domain.model.ScannedDocument
+import com.example.domain.model.UnitMaintenanceLog
 import com.example.domain.model.UserRole
+import com.example.ui.media.MlKitDocumentScannerHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -119,9 +125,21 @@ class TenantViewModel(
         .asUiState("TenantVM", "Failed to load deposit settlements")
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    val scannedDocuments: StateFlow<UiState<List<ScannedDocument>>> = (documentRepo?.observeDocumentsForTenant(currentUserId) ?: flowOf(emptyList()))
-        .asUiState("TenantVM", "Failed to load unit documents")
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    val scannedDocuments: StateFlow<UiState<List<ScannedDocument>>> =
+        if (documentRepo == null) {
+            flowOf(emptyList<ScannedDocument>())
+        } else {
+            combine(
+                documentRepo.observeDocumentsForTenant(currentUserId),
+                documentRepo.observeAccountVaultDocuments(currentUserId)
+            ) { unitDocs, accountDocs ->
+                (accountDocs + unitDocs)
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+        }
+            .asUiState("TenantVM", "Failed to load unit & account documents")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     private val _activeAnnotatedDocumentId = MutableStateFlow<String?>(null)
 
@@ -183,6 +201,64 @@ class TenantViewModel(
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    private val _selectedHistoryUnitId = MutableStateFlow<String?>(null)
+
+    fun setSelectedHistoryUnitId(unitId: String?) {
+        _selectedHistoryUnitId.value = unitId?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    val historyTargetUnitId: StateFlow<String?> = combine(
+        _selectedHistoryUnitId,
+        activeUnit,
+        activeLease
+    ) { selected, unit, lease ->
+        selected?.takeIf { it.isNotBlank() }
+            ?: unit?.id?.takeIf { it.isNotBlank() }
+            ?: lease?.unitId?.takeIf { it.isNotBlank() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val selectedUnitMaintenanceLogs: StateFlow<UiState<List<UnitMaintenanceLog>>> =
+        historyTargetUnitId
+            .flatMapLatest { unitId ->
+                if (unitId.isNullOrBlank()) {
+                    flowOf(emptyList())
+                } else {
+                    opsRepo.observeUnitMaintenanceLogs(unitId)
+                }
+            }
+            .asUiState("TenantVM", "Failed to load unit repair history")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val unitMaintenanceHistory: StateFlow<UiState<List<UnitMaintenanceHistoryItem>>> = combine(
+        historyTargetUnitId,
+        maintenanceRequests,
+        selectedUnitMaintenanceLogs
+    ) { unitId, ownState, logsState ->
+        if (unitId.isNullOrBlank()) {
+            UiState.Success(emptyList())
+        } else if (ownState is UiState.Loading && logsState is UiState.Loading) {
+            UiState.Loading
+        } else if (ownState is UiState.Error && logsState is UiState.Error) {
+            UiState.Error(logsState.message)
+        } else {
+            val ownReqs = (ownState as? UiState.Success)?.data ?: emptyList()
+            val logs = (logsState as? UiState.Success)?.data ?: emptyList()
+            if (logsState is UiState.Error && ownReqs.none { it.unitId == unitId }) {
+                UiState.Error(logsState.message)
+            } else {
+                UiState.Success(
+                    UnitMaintenanceHistoryEngine.buildTenantUnitHistory(
+                        unitId = unitId,
+                        currentTenantUid = currentUserId,
+                        ownRequests = ownReqs,
+                        sanitizedUnitLogs = logs
+                    )
+                )
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val activeBuildingLocation: StateFlow<ResolvedBuildingLocation?> = combine(activeLease, activeUnit) { lease, unit ->
         when {
@@ -574,8 +650,20 @@ class TenantViewModel(
             _scanOcrState.value = ScanOcrUiState.Loading
             val res = aiRepo.extractDocumentFields(bitmap, hintType)
             _scanOcrState.value = res.fold(
-                onSuccess = { ScanOcrUiState.Success(it) },
+                onSuccess = { ScanOcrUiState.Success(it.copy(source = DocumentOcrSource.GEMINI_AI)) },
                 onFailure = { ScanOcrUiState.Error(it.localizedMessage ?: "Smart extraction failed.") }
+            )
+        }
+    }
+
+    fun extractDocumentWithMlKit(bitmaps: List<Bitmap>, hintType: DocumentType? = DocumentType.PAYMENT_RECEIPT) {
+        ocrJob?.cancel()
+        ocrJob = viewModelScope.launch {
+            _scanOcrState.value = ScanOcrUiState.Loading
+            val res = MlKitDocumentScannerHelper.recognizeTextFromBitmaps(bitmaps, hintType)
+            _scanOcrState.value = res.fold(
+                onSuccess = { ScanOcrUiState.Success(it.copy(source = DocumentOcrSource.ML_KIT)) },
+                onFailure = { ScanOcrUiState.Error(it.localizedMessage ?: "On-device OCR failed.") }
             )
         }
     }
@@ -586,8 +674,8 @@ class TenantViewModel(
     }
 
     fun uploadScannedDocument(
-        unit: RentalUnit,
-        lease: Lease,
+        unit: RentalUnit?,
+        lease: Lease?,
         documentType: DocumentType,
         title: String,
         notes: String?,
@@ -598,6 +686,12 @@ class TenantViewModel(
         extractedDateText: String? = null,
         extractedSummary: String? = null,
         aiExtracted: Boolean = false,
+        ocrSource: DocumentOcrSource = if (aiExtracted) DocumentOcrSource.ML_KIT else DocumentOcrSource.NONE,
+        storageScope: DocumentStorageScope = if (unit != null && lease != null && documentType in listOf(DocumentType.PAYMENT_RECEIPT, DocumentType.OTHER)) {
+            DocumentStorageScope.UNIT_VAULT
+        } else {
+            DocumentStorageScope.ACCOUNT_VAULT
+        },
         paymentId: String? = null,
         uploaderName: String,
         onSuccess: (String) -> Unit = {}
@@ -608,29 +702,56 @@ class TenantViewModel(
         }
         viewModelScope.launch {
             _busy.value = true
-            val res = repo.uploadScannedDocument(
-                unit = unit,
-                lease = lease,
-                documentType = documentType,
-                title = title,
-                notes = notes,
-                filterMode = filterMode,
-                pageImageRefs = pageImageRefs,
-                extractedReference = extractedReference,
-                extractedAmountCents = extractedAmountCents,
-                extractedDateText = extractedDateText,
-                extractedSummary = extractedSummary,
-                aiExtracted = aiExtracted,
-                tenantVisible = true,
-                paymentId = paymentId,
-                expenseId = null,
-                uploaderName = uploaderName,
-                uploaderRole = UserRole.TENANT
-            )
+            val effectiveAccountScope = storageScope == DocumentStorageScope.ACCOUNT_VAULT ||
+                unit == null ||
+                lease == null ||
+                (documentType != DocumentType.PAYMENT_RECEIPT && documentType != DocumentType.OTHER)
+            val res = if (effectiveAccountScope) {
+                repo.uploadAccountScannedDocument(
+                    documentType = documentType,
+                    title = title,
+                    notes = notes,
+                    filterMode = filterMode,
+                    pageImageRefs = pageImageRefs,
+                    extractedReference = extractedReference,
+                    extractedAmountCents = extractedAmountCents,
+                    extractedDateText = extractedDateText,
+                    extractedSummary = extractedSummary,
+                    aiExtracted = aiExtracted,
+                    ocrSource = ocrSource,
+                    uploaderName = uploaderName,
+                    uploaderRole = UserRole.TENANT
+                )
+            } else {
+                repo.uploadScannedDocument(
+                    unit = unit!!,
+                    lease = lease,
+                    documentType = documentType,
+                    title = title,
+                    notes = notes,
+                    filterMode = filterMode,
+                    pageImageRefs = pageImageRefs,
+                    extractedReference = extractedReference,
+                    extractedAmountCents = extractedAmountCents,
+                    extractedDateText = extractedDateText,
+                    extractedSummary = extractedSummary,
+                    aiExtracted = aiExtracted,
+                    ocrSource = ocrSource,
+                    tenantVisible = true,
+                    paymentId = paymentId,
+                    expenseId = null,
+                    uploaderName = uploaderName,
+                    uploaderRole = UserRole.TENANT
+                )
+            }
             _busy.value = false
             res.fold(
                 onSuccess = { docId ->
-                    _feedback.value = "Receipt / document uploaded to unit vault"
+                    _feedback.value = if (effectiveAccountScope) {
+                        "Saved to your RentFlow Account Vault"
+                    } else {
+                        "Receipt / document uploaded to unit vault"
+                    }
                     onSuccess(docId)
                 },
                 onFailure = {

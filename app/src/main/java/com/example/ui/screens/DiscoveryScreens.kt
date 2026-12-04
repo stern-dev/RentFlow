@@ -81,16 +81,22 @@ import com.example.domain.model.PropertyCategory
 import com.example.domain.model.RentalApplication
 import com.example.domain.model.RentalUnit
 import com.example.domain.model.UserProfile
+import com.example.domain.security.IdentityVerificationHelper
 import com.example.ui.components.BuildingMapPreviewCard
+import com.example.ui.components.DashboardCardListSkeleton
+import com.example.ui.components.DashboardSkeletonVariant
+import com.example.ui.components.DiscoveryMapSkeleton
 import com.example.ui.components.DiscoveryMapView
 import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
-import com.example.ui.components.LoadingStateBox
+import com.example.ui.components.IdVerifiedBadge
 import com.example.ui.components.PillTone
 import com.example.ui.components.RentFlowAtmosphereBackdrop
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.VerifiedLandlordBadge
+import com.example.ui.components.VerifiedPaybillBadge
 import com.example.ui.components.translucentCardBorder
 import com.example.ui.components.translucentCardSurfaceColor
 import com.example.ui.theme.StatusError
@@ -205,7 +211,12 @@ fun PropertyDiscoveryScreen(
                 }
 
                 when (val st = unitsState) {
-                    is UiState.Loading -> LoadingStateBox("Loading Kenyan rental buildings...")
+                    is UiState.Loading -> DiscoveryMapSkeleton(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        testTag = "discovery_map_skeleton"
+                    )
                     is UiState.Error -> ErrorBannerCard(st.message, modifier = Modifier.padding(16.dp))
                     is UiState.Success -> {
                         DiscoveryMapView(
@@ -354,7 +365,13 @@ fun PropertyDiscoveryScreen(
                 }
 
                 when (val st = unitsState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading published Kenyan rentals...") }
+                    is UiState.Loading -> item(key = "discovery_feed_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.PROPERTY_LISTING,
+                            testTag = "discovery_feed_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> {
                         if (filteredUnits.isEmpty()) {
@@ -497,9 +514,20 @@ fun PropertyDiscoveryScreen(
                         )
                     }
                 }
-                if (unit.landlordVerified) {
-                    StatusPill("Verified Landlord", PillTone.SUCCESS)
-                } else {
+                if (unit.landlordVerified || unit.paybillVerified) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (unit.landlordVerified) {
+                            VerifiedLandlordBadge()
+                        }
+                        if (unit.paybillVerified) {
+                            VerifiedPaybillBadge()
+                        }
+                    }
+                }
+                if (!unit.landlordVerified) {
                     Surface(
                         color = StatusWarningBg,
                         shape = MaterialTheme.shapes.small,
@@ -707,7 +735,10 @@ private fun DiscoveryUnitCard(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 StatusPill("Available", PillTone.SUCCESS)
                 if (unit.landlordVerified) {
-                    StatusPill("Verified Landlord", PillTone.SUCCESS)
+                    VerifiedLandlordBadge()
+                }
+                if (unit.paybillVerified) {
+                    VerifiedPaybillBadge()
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -889,9 +920,12 @@ fun UnitComparisonContent(
                             StatusPill("Best Price", PillTone.SUCCESS)
                         }
                         if (unit.landlordVerified) {
-                            StatusPill("Verified Landlord", PillTone.SUCCESS)
+                            VerifiedLandlordBadge()
                         } else {
                             StatusPill("Unverified", PillTone.NEUTRAL)
+                        }
+                        if (unit.paybillVerified) {
+                            VerifiedPaybillBadge()
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                         ComparisonRow("Monthly Rent", CurrencyUtils.formatKes(unit.rentCents), highlight = isLowestRent)
@@ -1035,6 +1069,7 @@ private fun ApplicationStatusCard(application: RentalApplication, onWithdraw: ()
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusPill(application.statusEnum().label, tone)
+                IdVerifiedBadge(verified = application.applicantIdVerified)
                 if (application.statusEnum() in listOf(ApplicationStatus.SUBMITTED, ApplicationStatus.UNDER_REVIEW)) {
                     TextButton(onClick = onWithdraw) {
                         Text("Withdraw")
@@ -1060,6 +1095,9 @@ private fun ApplyForUnitDialog(
     var notes by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
 
+    val completeness = remember(user) { IdentityVerificationHelper.evaluateProfileCompleteness(user) }
+    val callerVerified = user?.hasVerifiedIdentity() == true
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Apply: ${unit.propertyName} (${unit.unitNumber})") },
@@ -1068,6 +1106,25 @@ private fun ApplyForUnitDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                Surface(
+                    color = if (callerVerified) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f) else StatusWarningBg,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(10.dp)) {
+                        IdVerifiedBadge(verified = callerVerified)
+                        Text(
+                            text = if (callerVerified) {
+                                "Your National ID & emergency profile are verified and will show an ID Verified badge to the landlord."
+                            } else {
+                                val missing = completeness.missingRequirements.joinToString(", ")
+                                "Profile gate notice: complete your National ID & ML Kit scan in Account > Profile ($missing) to boost application priority."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (callerVerified) MaterialTheme.colorScheme.onSurface else StatusWarning
+                        )
+                    }
+                }
                 if (!err.isNullOrBlank()) ErrorBannerCard(err!!)
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name") }, singleLine = true)
                 OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Kenyan Phone (+254...)") }, singleLine = true)

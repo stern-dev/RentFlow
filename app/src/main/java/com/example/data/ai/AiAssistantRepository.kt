@@ -6,6 +6,7 @@ import com.example.data.performance.PerformanceMonitor
 import com.example.data.security.AppLog
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.PortfolioSummary
+import com.example.domain.model.DocumentOcrSource
 import com.example.domain.model.DocumentType
 import com.example.domain.model.Invoice
 import com.example.domain.model.MaintenanceCategory
@@ -51,7 +52,8 @@ data class DocumentOcrExtraction(
     val referenceCode: String?,
     val amountCents: Long?,
     val documentDate: String?,
-    val summary: String
+    val summary: String,
+    val source: DocumentOcrSource = DocumentOcrSource.GEMINI_AI
 )
 
 sealed interface ScanOcrUiState {

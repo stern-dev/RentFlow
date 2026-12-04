@@ -6,6 +6,7 @@ import com.example.data.firebase.OperationType
 import com.example.data.firebase.guardFirestoreReads
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.performance.PerformanceMonitor
+import com.example.domain.maintenance.UnitMaintenanceHistoryEngine
 import com.example.domain.model.Announcement
 import com.example.domain.model.AppNotification
 import com.example.domain.model.ChatMessage
@@ -21,6 +22,7 @@ import com.example.domain.model.NotificationType
 import com.example.domain.model.Property
 import com.example.domain.model.RentalUnit
 import com.example.domain.model.ReportedIssue
+import com.example.domain.model.UnitMaintenanceLog
 import com.example.ui.media.MaintenancePhotoProcessor
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -86,6 +88,23 @@ class OperationsRepository(
                     .sortedByDescending { it.createdAt?.seconds ?: 0L }
             }
             .guardFirestoreReads(OperationType.LIST, "maintenance_requests")
+    }
+
+    fun observeUnitMaintenanceLogs(unitId: String): Flow<List<UnitMaintenanceLog>> {
+        val cleanUnitId = unitId.trim()
+        val uid = auth.currentUser?.uid
+        if (cleanUnitId.isBlank() || uid.isNullOrBlank()) return flowOf(emptyList())
+        return db.collection("units")
+            .document(cleanUnitId)
+            .collection("maintenance_logs")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(UnitMaintenanceLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending {
+                        maxOf(it.completedAtEpochMs ?: 0L, it.updatedAtEpochMs, it.reportedAtEpochMs)
+                    }
+            }
+            .guardFirestoreReads(OperationType.LIST, "units/$cleanUnitId/maintenance_logs")
     }
 
     fun observeConversations(userId: String): Flow<List<Conversation>> {
@@ -249,7 +268,22 @@ class OperationsRepository(
                     repairCostCents = 0L,
                     imageRefs = validatedImages
                 )
-                docRef.set(req.toCreateMap()).await()
+                val nowMs = System.currentTimeMillis()
+                val sanitizedLog = UnitMaintenanceHistoryEngine.toSanitizedUnitLog(
+                    request = req,
+                    requestIdOverride = docRef.id,
+                    nowEpochMs = nowMs
+                )
+                val createBatch = db.batch()
+                createBatch.set(docRef, req.toCreateMap())
+                if (isAuthorizedManager || unit.currentTenantUid == uid) {
+                    val logRef = db.collection("units")
+                        .document(resolvedUnitId)
+                        .collection("maintenance_logs")
+                        .document(docRef.id)
+                    createBatch.set(logRef, sanitizedLog.toCreateMap())
+                }
+                createBatch.commit().await()
 
                 val recipientUids = if (uid == unit.ownerUid && resolvedTenantUid != uid) {
                     listOf(resolvedTenantUid)
@@ -333,6 +367,14 @@ class OperationsRepository(
             )
             db.collection("maintenance_requests").document(request.id).update(updates).await()
 
+            syncUnitMaintenanceLog(
+                request = request.copy(
+                    description = updatedDescription,
+                    latestUpdateNote = summaryNote
+                ),
+                isTenantFollowUp = true
+            )
+
             val managerRecipients = request.authorizedUids
                 .filter { it.isNotBlank() && it != uid }
                 .distinct()
@@ -384,16 +426,37 @@ class OperationsRepository(
         ) {
             try {
                 val uid = requireUserId()
+                val nowMs = System.currentTimeMillis()
+                val completedAtForStatus: Long? = when (newStatus) {
+                    MaintenanceStatus.COMPLETED -> request.completedAtEpochMs ?: nowMs
+                    else -> null
+                }
                 val updates = mutableMapOf<String, Any>(
                     "status" to newStatus.name,
                     "repairCostCents" to repairCostCents.coerceAtLeast(0L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (completedAtForStatus != null) {
+                    updates["completedAtEpochMs"] = completedAtForStatus
+                } else if (request.completedAtEpochMs != null) {
+                    updates["completedAtEpochMs"] = FieldValue.delete()
+                }
                 if (updateNote.isNotBlank()) updates["latestUpdateNote"] = updateNote.trim().take(500)
                 if (!assignedStaffUid.isNullOrBlank()) updates["assignedStaffUid"] = assignedStaffUid.trim()
                 if (!assignedStaffName.isNullOrBlank()) updates["assignedStaffName"] = assignedStaffName.trim()
 
                 db.collection("maintenance_requests").document(request.id).update(updates).await()
+
+                syncUnitMaintenanceLog(
+                    request = request.copy(
+                        status = newStatus.name,
+                        repairCostCents = repairCostCents.coerceAtLeast(0L),
+                        latestUpdateNote = updateNote.trim().takeIf { it.isNotBlank() } ?: request.latestUpdateNote,
+                        completedAtEpochMs = completedAtForStatus
+                    ),
+                    isTenantFollowUp = false,
+                    nowMs = nowMs
+                )
 
                 if (recordAsExpense && repairCostCents > 0L) {
                     val exp = Expense(
@@ -469,6 +532,88 @@ class OperationsRepository(
                 handleFirestoreError(e, OperationType.UPDATE, path)
                 Result.failure(e)
             }
+        }
+    }
+
+    private suspend fun syncUnitMaintenanceLog(
+        request: MaintenanceRequest,
+        isTenantFollowUp: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanUnitId = request.unitId.trim()
+        val cleanRequestId = request.id.trim()
+        if (cleanUnitId.isBlank() || cleanRequestId.isBlank()) return
+        val logRef = db.collection("units")
+            .document(cleanUnitId)
+            .collection("maintenance_logs")
+            .document(cleanRequestId)
+        try {
+            val sanitizedLog = UnitMaintenanceHistoryEngine.toSanitizedUnitLog(
+                request = request,
+                requestIdOverride = cleanRequestId,
+                nowEpochMs = nowMs
+            )
+            val existing = logRef.get().await()
+            if (!existing.exists()) {
+                logRef.set(sanitizedLog.toCreateMap()).await()
+                return
+            }
+            val updates = mutableMapOf<String, Any>(
+                "updatedAtEpochMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (isTenantFollowUp) {
+                updates["sanitizedSummary"] = sanitizedLog.sanitizedSummary
+                sanitizedLog.resolutionNote?.let { updates["resolutionNote"] = it }
+            } else {
+                updates["status"] = sanitizedLog.status
+                sanitizedLog.resolutionNote?.let { updates["resolutionNote"] = it }
+                if (sanitizedLog.completedAtEpochMs != null) {
+                    updates["completedAtEpochMs"] = sanitizedLog.completedAtEpochMs
+                } else if (existing.get("completedAtEpochMs") != null) {
+                    updates["completedAtEpochMs"] = FieldValue.delete()
+                }
+            }
+            logRef.update(updates).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, logRef.path)
+        }
+    }
+
+    suspend fun syncMissingUnitMaintenanceLogs(
+        unitId: String,
+        requests: List<MaintenanceRequest>
+    ): Result<Unit> {
+        val cleanUnitId = unitId.trim()
+        if (cleanUnitId.isBlank() || requests.isEmpty()) return Result.success(Unit)
+        val logsCollection = db.collection("units").document(cleanUnitId).collection("maintenance_logs")
+        return try {
+            requireUserId()
+            val existingIds = logsCollection.get().await().documents.map { it.id }.toSet()
+            val missing = requests.filter { it.unitId == cleanUnitId && it.id.isNotBlank() && it.id !in existingIds }
+            if (missing.isEmpty()) return Result.success(Unit)
+
+            val nowMs = System.currentTimeMillis()
+            missing.chunked(20).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { req ->
+                    val sanitized = UnitMaintenanceHistoryEngine.toSanitizedUnitLog(
+                        request = req,
+                        requestIdOverride = req.id,
+                        nowEpochMs = nowMs
+                    )
+                    batch.set(logsCollection.document(req.id), sanitized.toCreateMap())
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, logsCollection.path)
+            Result.failure(e)
         }
     }
 

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -95,6 +97,7 @@ import com.example.data.location.DirectionsLauncher
 import com.example.data.notifications.PushDeepLink
 import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.LeaseAutomationEngine
+import com.example.domain.finance.MaintenanceScanPrefill
 import com.example.domain.finance.MpesaInstructionChannel
 import com.example.domain.finance.MpesaSmsParser
 import com.example.domain.finance.ParsedRentQrNotice
@@ -106,6 +109,7 @@ import com.example.domain.finance.ReportExporter
 import com.example.data.ai.ScanOcrUiState
 import com.example.domain.model.DepositSettlement
 import com.example.domain.model.DepositSettlementStatus
+import com.example.domain.model.DocumentStorageScope
 import com.example.domain.model.DocumentType
 import com.example.domain.model.Invoice
 import com.example.domain.model.InvoiceStatus
@@ -129,7 +133,12 @@ import com.example.domain.model.SavedPaymentMethod
 import com.example.domain.model.ScannedDocument
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
+import com.example.domain.security.TrustSealGenerator
+import com.example.domain.security.TrustSealVerification
+import com.example.ui.components.BarChartSkeleton
 import com.example.ui.components.BuildingMapPreviewCard
+import com.example.ui.components.DashboardCardListSkeleton
+import com.example.ui.components.DashboardSkeletonVariant
 import com.example.ui.components.DepositSettlementSummaryCard
 import com.example.ui.components.DocumentScannerModal
 import com.example.ui.components.DocumentVaultDialog
@@ -138,7 +147,8 @@ import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.buildCategorizedVaultState
 import com.example.ui.components.ErrorBannerCard
-import com.example.ui.components.LoadingStateBox
+import com.example.ui.components.HeroSummaryCardSkeleton
+import com.example.ui.components.IdVerifiedBadge
 import com.example.ui.components.MoveInChecklistPdfViewerDialog
 import com.example.ui.components.MoveInChecklistSummaryCard
 import com.example.ui.components.MoveInConditionChecklistFullScreenDialog
@@ -147,10 +157,15 @@ import com.example.ui.components.PaymentHistoryList
 import com.example.ui.components.PaymentInstructionCard
 import com.example.ui.components.PendingScanPayload
 import com.example.ui.components.PillTone
+import com.example.ui.components.QuickActionsRowSkeleton
 import com.example.ui.components.RentFlowFrostedTabRow
 import com.example.ui.components.RentPaymentTrendsCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.TrustSealBadgeChip
+import com.example.ui.components.TrustSealVerifierDialog
+import com.example.ui.components.VerifiedLandlordBadge
+import com.example.ui.components.VerifiedPaybillBadge
 import com.example.ui.components.TenantDepositSettlementReviewDialog
 import com.example.ui.components.TenantDocumentPreviewSheet
 import com.example.ui.components.TenantMoveInChecklistReviewDialog
@@ -159,6 +174,8 @@ import com.example.ui.components.TenantMoveOutNoticeDialog
 import com.example.ui.components.TenantPreviewDocument
 import com.example.ui.components.TenantRenewalOfferCard
 import com.example.ui.components.TenantRenewalOfferReviewDialog
+import com.example.ui.components.UnitMaintenanceHistoryDialog
+import com.example.ui.components.UnitMaintenanceHistorySummaryCard
 import com.example.ui.components.annotationTarget
 import com.example.ui.components.exportDepositSettlementPdf
 import com.example.ui.components.exportMoveInChecklistPdf
@@ -201,6 +218,7 @@ import com.example.ui.viewmodel.TenantViewModel
 import com.example.ui.viewmodel.UiState
 import java.util.UUID
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TenantDashboardScreen(
     viewModel: TenantViewModel,
@@ -230,6 +248,7 @@ fun TenantDashboardScreen(
     val scannedDocsState by viewModel.scannedDocuments.collectAsStateWithLifecycle()
     val activeAnnotationsState by viewModel.activeDocumentAnnotations.collectAsStateWithLifecycle()
     val paymentReceiptsState by viewModel.paymentReceipts.collectAsStateWithLifecycle()
+    val unitMaintenanceHistoryState by viewModel.unitMaintenanceHistory.collectAsStateWithLifecycle()
     val scanOcrState by viewModel.scanOcrState.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
 
@@ -269,6 +288,10 @@ fun TenantDashboardScreen(
     val dueReminders = remember(invoices) {
         RentReminderEngine.evaluateInvoices(invoices, respectCooldown = false)
     }
+    val unitHistoryItems = (unitMaintenanceHistoryState as? UiState.Success)?.data ?: emptyList()
+    val historySummary = remember(unitHistoryItems) {
+        com.example.domain.maintenance.UnitMaintenanceHistoryEngine.summarize(unitHistoryItems)
+    }
 
     var checklistForReview by remember { mutableStateOf<MoveInChecklist?>(null) }
     var conditionChecklistForReview by remember { mutableStateOf<MoveInConditionChecklist?>(null) }
@@ -278,7 +301,9 @@ fun TenantDashboardScreen(
     var showMoveOutNoticeDialog by remember { mutableStateOf(false) }
     var showTenantVault by remember { mutableStateOf(false) }
     var showTenantScanner by remember { mutableStateOf(false) }
+    var showUnitMaintenanceHistory by remember { mutableStateOf(false) }
     var previewDocument by remember { mutableStateOf<TenantPreviewDocument?>(null) }
+    var leaseSealToInspect by remember { mutableStateOf<TrustSealVerification?>(null) }
 
     LaunchedEffect(previewDocument?.annotationTarget?.documentId, showTenantVault) {
         if (!showTenantVault) {
@@ -345,6 +370,9 @@ fun TenantDashboardScreen(
     }
 
     val playEntrance = rememberShouldPlayDashboardEntrance("tenant_home")
+    val isLeasesLoading = leasesState is UiState.Loading
+    val isHeroLoading = isLeasesLoading || invoicesState is UiState.Loading || paymentsState is UiState.Loading
+    val isTrendsLoading = invoicesState is UiState.Loading || paymentsState is UiState.Loading
 
     LazyColumn(
         contentPadding = mergeFloatingContentPadding(),
@@ -354,29 +382,38 @@ fun TenantDashboardScreen(
         var animIndex = 0
         val heroSlot = animIndex++
         item {
-            val isDark = LocalIsDarkTheme.current
-            val statusTone = when (accountSummary.paymentStatusLabel) {
-                "Settled" -> PillTone.SUCCESS
-                "Overdue" -> PillTone.ERROR
-                "Verification Pending", "Partially Paid" -> PillTone.WARNING
-                else -> PillTone.INFO
-            }
-            Surface(
-                shape = MaterialTheme.shapes.extraLarge,
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, if (isDark) DarkOutline else BrushedSilver.copy(alpha = 0.24f)),
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredDashboardEntrance(index = heroSlot, enabled = playEntrance)
-                    .background(
-                        brush = Brush.linearGradient(
-                            if (isDark) listOf(DarkSurfaceVariant, DarkPrimaryContainer)
-                            else listOf(MidnightInk, MidnightSlate)
-                        ),
-                        shape = MaterialTheme.shapes.extraLarge
-                    )
-            ) {
+            Crossfade(
+                targetState = isHeroLoading,
+                animationSpec = tween(durationMillis = 220),
+                label = "tenant_hero_crossfade",
+                modifier = Modifier.staggeredDashboardEntrance(index = heroSlot, enabled = playEntrance)
+            ) { loading ->
+                if (loading) {
+                    HeroSummaryCardSkeleton(testTag = "tenant_hero_summary_skeleton")
+                } else {
+                    val isDark = LocalIsDarkTheme.current
+                    val statusTone = when (accountSummary.paymentStatusLabel) {
+                        "Settled" -> PillTone.SUCCESS
+                        "Overdue" -> PillTone.ERROR
+                        "Verification Pending", "Partially Paid" -> PillTone.WARNING
+                        else -> PillTone.INFO
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, if (isDark) DarkOutline else BrushedSilver.copy(alpha = 0.24f)),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                brush = Brush.linearGradient(
+                                    if (isDark) listOf(DarkSurfaceVariant, DarkPrimaryContainer)
+                                    else listOf(MidnightInk, MidnightSlate)
+                                ),
+                                shape = MaterialTheme.shapes.extraLarge
+                            )
+                            .testTag("tenant_hero_summary_card")
+                    ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(20.dp)
@@ -458,6 +495,8 @@ fun TenantDashboardScreen(
                     }
                 }
             }
+            }
+            }
         }
 
         if (dueReminders.isNotEmpty() && activeLease != null) {
@@ -527,64 +566,99 @@ fun TenantDashboardScreen(
 
         val quickActionsSlot = animIndex++
         item {
-            val isDark = LocalIsDarkTheme.current
-            val qrAccent = if (isDark) MpesaEmeraldLight else MpesaEmerald
-            val qrContainer = if (isDark) MpesaEmeraldContainerDark else MpesaEmeraldContainerLight
-            val qrBorder = if (isDark) MpesaEmeraldBorderDark else MpesaEmeraldBorderLight
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredDashboardEntrance(index = quickActionsSlot, enabled = playEntrance)
-            ) {
-                Button(
-                    onClick = onNavigatePayRent,
-                    enabled = activeLease != null,
-                    shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_quick_pay_button")
-                ) {
-                    Icon(Icons.Filled.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Pay Rent", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = onOpenQrScanner,
-                    shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = qrContainer,
-                        contentColor = qrAccent
-                    ),
-                    border = BorderStroke(1.dp, qrBorder),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_quick_scan_qr_button")
-                ) {
-                    Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Scan QR", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = onNavigateMaintenance,
-                    enabled = activeLease != null,
-                    shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_quick_ticket_button")
-                ) {
-                    Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Repairs", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Crossfade(
+                targetState = isLeasesLoading,
+                animationSpec = tween(durationMillis = 220),
+                label = "tenant_quick_actions_crossfade",
+                modifier = Modifier.staggeredDashboardEntrance(index = quickActionsSlot, enabled = playEntrance)
+            ) { loading ->
+                if (loading) {
+                    QuickActionsRowSkeleton(testTag = "tenant_quick_actions_skeleton")
+                } else {
+                    val isDark = LocalIsDarkTheme.current
+                    val qrAccent = if (isDark) MpesaEmeraldLight else MpesaEmerald
+                    val qrContainer = if (isDark) MpesaEmeraldContainerDark else MpesaEmeraldContainerLight
+                    val qrBorder = if (isDark) MpesaEmeraldBorderDark else MpesaEmeraldBorderLight
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = onNavigatePayRent,
+                                enabled = activeLease != null,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                ),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_quick_pay_button")
+                            ) {
+                                Icon(Icons.Filled.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Pay Rent", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenQrScanner,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = qrContainer,
+                                    contentColor = qrAccent
+                                ),
+                                border = BorderStroke(1.dp, qrBorder),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_quick_scan_qr_button")
+                            ) {
+                                Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Scan QR", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = { showTenantScanner = true },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_quick_scan_doc_button")
+                            ) {
+                                Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Scan Doc", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onNavigateMaintenance,
+                                enabled = activeLease != null,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_quick_ticket_button")
+                            ) {
+                                Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Repairs", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
                 }
             }
         }
 
         val trendsSlot = animIndex++
         item {
-            Box(modifier = Modifier.staggeredDashboardEntrance(index = trendsSlot, enabled = playEntrance)) {
-                RentPaymentTrendsCard(summary = paymentTrends)
+            Crossfade(
+                targetState = isTrendsLoading,
+                animationSpec = tween(durationMillis = 220),
+                label = "tenant_trends_crossfade",
+                modifier = Modifier.staggeredDashboardEntrance(index = trendsSlot, enabled = playEntrance)
+            ) { loading ->
+                if (loading) {
+                    BarChartSkeleton(testTag = "tenant_payment_trends_skeleton")
+                } else {
+                    RentPaymentTrendsCard(summary = paymentTrends)
+                }
             }
         }
 
@@ -603,7 +677,18 @@ fun TenantDashboardScreen(
             }
         }
 
-        if (activeLease == null) {
+        if (isLeasesLoading) {
+            val loadingCardsSlot = animIndex++
+            item(key = "tenant_home_loading") {
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = loadingCardsSlot, enabled = playEntrance)) {
+                    DashboardCardListSkeleton(
+                        count = 2,
+                        variant = DashboardSkeletonVariant.TENANT_DASHBOARD_CARD,
+                        testTag = "tenant_home_cards_skeleton"
+                    )
+                }
+            }
+        } else if (activeLease == null) {
             val emptySlot = animIndex++
             item {
                 Box(modifier = Modifier.staggeredDashboardEntrance(index = emptySlot, enabled = playEntrance)) {
@@ -646,6 +731,30 @@ fun TenantDashboardScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val leaseSealVerification = remember(lease) { TrustSealGenerator.verifyLeaseSeal(lease) }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (activeUnit?.landlordVerified == true) {
+                                VerifiedLandlordBadge()
+                            }
+                            if (activeUnit?.paybillVerified == true) {
+                                VerifiedPaybillBadge()
+                            }
+                            IdVerifiedBadge(
+                                verified = lease.landlordIdVerified,
+                                label = if (lease.landlordIdVerified) "Landlord ID Verified" else "Landlord ID Unverified"
+                            )
+                            IdVerifiedBadge(
+                                verified = lease.tenantIdVerified,
+                                label = if (lease.tenantIdVerified) "Your ID Verified" else "Your ID Unverified"
+                            )
+                            TrustSealBadgeChip(
+                                verification = leaseSealVerification,
+                                onClick = { leaseSealToInspect = leaseSealVerification }
+                            )
+                        }
                         val leaseMutuallySigned = lease.isMutuallySigned() || activeConditionChecklist?.isMutuallySigned() == true
                         val leaseLandlordSigned = lease.landlordSignature != null || activeConditionChecklist?.landlordSignature != null
                         if (leaseMutuallySigned) {
@@ -692,6 +801,24 @@ fun TenantDashboardScreen(
                             testTag = "tenant_building_location_card"
                         )
                     }
+                }
+            }
+
+            val historySlot = animIndex++
+            item(key = "tenant_unit_maintenance_history_card") {
+                Box(modifier = Modifier.staggeredDashboardEntrance(index = historySlot, enabled = playEntrance)) {
+                    UnitMaintenanceHistorySummaryCard(
+                        unitLabel = "${lease.propertyName} • Unit ${lease.unitNumber}",
+                        summary = historySummary,
+                        isTenantView = true,
+                        isLoading = unitMaintenanceHistoryState is UiState.Loading,
+                        onOpenHistory = {
+                            viewModel.setSelectedHistoryUnitId(activeUnit?.id ?: lease.unitId)
+                            showUnitMaintenanceHistory = true
+                        },
+                        cardTestTag = "tenant_unit_maintenance_history_card",
+                        buttonTestTag = "tenant_open_unit_maintenance_history_button"
+                    )
                 }
             }
         }
@@ -779,58 +906,57 @@ fun TenantDashboardScreen(
             }
         }
 
-        if (activeLease != null || vaultSummaryState.totalCount > 0) {
-            val vaultSlot = animIndex++
-            item(key = "tenant_unit_documents_card") {
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
-                    border = BorderStroke(1.dp, translucentCardBorder()),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .staggeredDashboardEntrance(index = vaultSlot, enabled = playEntrance)
-                        .testTag("tenant_documents_card")
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Unit Documents & Leases", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = if (vaultSummaryState.totalCount == 0) {
-                                        "View shared leases, receipts, or notices in your vault."
-                                    } else {
-                                        "${vaultSummaryState.leases.size} lease(s) • ${vaultSummaryState.receipts.size} receipt(s) • ${vaultSummaryState.notices.size} notice(s)"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            StatusPill("${vaultSummaryState.totalCount}", PillTone.INFO)
+        val vaultSlot = animIndex++
+        item(key = "tenant_unit_documents_card") {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                border = BorderStroke(1.dp, translucentCardBorder()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredDashboardEntrance(index = vaultSlot, enabled = playEntrance)
+                    .testTag("tenant_documents_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Document & Account Vault", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (vaultSummaryState.totalCount == 0) {
+                                    "Scan & store personal leases, M-Pesa slips, and unit records."
+                                } else {
+                                    "${vaultSummaryState.leases.size} lease(s) • ${vaultSummaryState.receipts.size} receipt(s) • ${vaultSummaryState.notices.size} notice(s)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = { showTenantVault = true },
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_open_vault_button")
-                            ) {
-                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Open Vault", maxLines = 1)
-                            }
-                            if (activeLease != null && activeUnit != null) {
-                                Button(
-                                    onClick = { showTenantScanner = true },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_scan_receipt_button")
-                                ) {
-                                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Scan Receipt", maxLines = 1)
-                                }
-                            }
+                        StatusPill("${vaultSummaryState.totalCount}", PillTone.INFO)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { showTenantVault = true },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_open_vault_button")
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Open Vault", maxLines = 1)
+                        }
+                        Button(
+                            onClick = { showTenantScanner = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tenant_scan_receipt_button")
+                        ) {
+                            Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (activeLease != null) "Scan Doc" else "Scan Lease",
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -954,6 +1080,13 @@ fun TenantDashboardScreen(
         }
     }
 
+    leaseSealToInspect?.let { verification ->
+        TrustSealVerifierDialog(
+            verification = verification,
+            onDismiss = { leaseSealToInspect = null }
+        )
+    }
+
     checklistForReview?.let { cl ->
         TenantMoveInChecklistReviewDialog(
             checklist = cl,
@@ -1023,12 +1156,13 @@ fun TenantDashboardScreen(
     }
 
     if (showTenantVault) {
-        val vaultSubtitle = activeLease?.let { "${it.propertyName} • Unit ${it.unitNumber}" } ?: "My Tenancy Documents"
+        val vaultSubtitle = activeLease?.let { "${it.propertyName} • Unit ${it.unitNumber} & Account Storage" }
+            ?: "Personal Account Storage"
         DocumentVaultDialog(
-            title = "Unit Document Vault",
+            title = "Account & Unit Document Vault",
             subtitle = vaultSubtitle,
             documents = scannedDocuments,
-            canUpload = activeLease != null && activeUnit != null,
+            canUpload = true,
             canDeleteDoc = { doc -> doc.uploadedByUid == currentUser.userId },
             canToggleTenantVisibility = false,
             isBusy = busy,
@@ -1104,24 +1238,29 @@ fun TenantDashboardScreen(
         )
     }
 
-    if (showTenantScanner && activeLease != null && activeUnit != null) {
-        val lease = activeLease!!
-        val unit = activeUnit!!
+    if (showTenantScanner) {
+        val lease = activeLease
+        val unit = activeUnit
+        val hasActiveUnit = lease != null && unit != null
         DocumentScannerModal(
-            unitLabel = "${unit.propertyName} • Unit ${unit.unitNumber}",
+            unitLabel = unit?.let { "${it.propertyName} • Unit ${it.unitNumber}" },
             tenantLabel = currentUser.fullName,
-            allowedDocumentTypes = listOf(DocumentType.PAYMENT_RECEIPT, DocumentType.OTHER),
-            initialDocumentType = DocumentType.PAYMENT_RECEIPT,
+            allowedDocumentTypes = if (hasActiveUnit) listOf(DocumentType.PAYMENT_RECEIPT, DocumentType.OTHER) else DocumentType.entries,
+            accountAllowedDocumentTypes = DocumentType.entries,
+            initialDocumentType = if (hasActiveUnit) DocumentType.PAYMENT_RECEIPT else DocumentType.LEASE_AGREEMENT,
             allowTenantVisibilityToggle = false,
             initialTenantVisible = true,
+            allowAccountStorageOption = hasActiveUnit,
+            defaultStorageScope = if (hasActiveUnit) DocumentStorageScope.UNIT_VAULT else DocumentStorageScope.ACCOUNT_VAULT,
             scanOcrState = scanOcrState,
             onExtractWithAi = { bmp, hint -> viewModel.extractDocumentWithAi(bmp, hint) },
+            onExtractWithMlKit = { bmps, hint -> viewModel.extractDocumentWithMlKit(bmps, hint) },
             onClearOcr = { viewModel.clearDocumentOcr() },
             onDismiss = { showTenantScanner = false },
             onConfirmScan = { payload ->
                 viewModel.uploadScannedDocument(
-                    unit = unit,
-                    lease = lease,
+                    unit = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else unit,
+                    lease = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else lease,
                     documentType = payload.documentType,
                     title = payload.title,
                     notes = payload.notes,
@@ -1132,6 +1271,8 @@ fun TenantDashboardScreen(
                     extractedDateText = payload.extractedDateText,
                     extractedSummary = payload.extractedSummary,
                     aiExtracted = payload.aiExtracted,
+                    ocrSource = payload.ocrSource,
+                    storageScope = payload.storageScope,
                     uploaderName = currentUser.fullName
                 ) {
                     showTenantScanner = false
@@ -1168,6 +1309,22 @@ fun TenantDashboardScreen(
                 viewModel.batchDeleteDocumentAnnotations(items.map { it.id })
             },
             onDismiss = { previewDocument = null }
+        )
+    }
+
+    if (showUnitMaintenanceHistory && (activeLease != null || activeUnit != null)) {
+        val targetPropertyName = activeUnit?.propertyName ?: activeLease?.propertyName ?: "Property"
+        val targetUnitNumber = activeUnit?.unitNumber ?: activeLease?.unitNumber ?: "Unit"
+        UnitMaintenanceHistoryDialog(
+            propertyName = targetPropertyName,
+            unitNumber = targetUnitNumber,
+            historyState = unitMaintenanceHistoryState,
+            isTenantView = true,
+            onDismiss = { showUnitMaintenanceHistory = false },
+            onReportNewIssue = {
+                showUnitMaintenanceHistory = false
+                onNavigateMaintenance()
+            }
         )
     }
 }
@@ -1549,6 +1706,7 @@ fun TenantPaymentsScreen(
                             ),
                             amountCents = nextDueAmountCents,
                             recipientName = lease.propertyName,
+                            paybillVerified = activeUnit?.paybillVerified == true,
                             modifier = Modifier.testTag("tenant_pay_tab_mpesa_card")
                         )
                     }
@@ -1572,7 +1730,13 @@ fun TenantPaymentsScreen(
 
             if (selectedTab == 0) {
                 when (invoicesState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading your invoices...") }
+                    is UiState.Loading -> item(key = "tenant_invoices_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.LEDGER_CARD,
+                            testTag = "tenant_invoices_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard((invoicesState as UiState.Error).message) }
                     is UiState.Success -> {
                         if (invoices.isEmpty()) {
@@ -1848,7 +2012,13 @@ fun TenantPaymentsScreen(
                 }
             } else {
                 when (paymentsState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading payment history...") }
+                    is UiState.Loading -> item(key = "tenant_payments_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.LEDGER_CARD,
+                            testTag = "tenant_payments_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard((paymentsState as UiState.Error).message) }
                     is UiState.Success -> {
                         if (payments.isEmpty()) {
@@ -1938,6 +2108,7 @@ fun TenantPaymentsScreen(
             isExactQrLeaseMatch = activeQrExactLeaseMatch,
             scanOcrState = scanOcrState,
             onExtractWithAi = { bmp, hint -> viewModel.extractDocumentWithAi(bmp, hint) },
+            onExtractWithMlKit = { bmps, hint -> viewModel.extractDocumentWithMlKit(bmps, hint) },
             onClearOcr = { viewModel.clearDocumentOcr() },
             onSelectSavedMethod = { methodId -> paymentMethodViewModel?.selectMethod(methodId) },
             onOpenPaymentMethodSelector = {
@@ -1981,6 +2152,8 @@ fun TenantPaymentsScreen(
                                 extractedDateText = pendingScan.extractedDateText,
                                 extractedSummary = pendingScan.extractedSummary,
                                 aiExtracted = pendingScan.aiExtracted,
+                                ocrSource = pendingScan.ocrSource,
+                                storageScope = pendingScan.storageScope,
                                 paymentId = paymentId,
                                 uploaderName = currentUser.fullName
                             )
@@ -2266,6 +2439,7 @@ fun TenantPaymentSubmissionDialog(
     isExactQrLeaseMatch: Boolean = true,
     scanOcrState: ScanOcrUiState = ScanOcrUiState.Idle,
     onExtractWithAi: (Bitmap, DocumentType?) -> Unit = { _, _ -> },
+    onExtractWithMlKit: (List<Bitmap>, DocumentType?) -> Unit = { _, _ -> },
     onClearOcr: () -> Unit = {},
     onSelectSavedMethod: (String?) -> Unit = {},
     onOpenPaymentMethodSelector: (() -> Unit)? = null,
@@ -2694,6 +2868,7 @@ fun TenantPaymentSubmissionDialog(
             initialTenantVisible = true,
             scanOcrState = scanOcrState,
             onExtractWithAi = onExtractWithAi,
+            onExtractWithMlKit = onExtractWithMlKit,
             onClearOcr = onClearOcr,
             confirmButtonLabel = "Attach Receipt & Fill",
             onDismiss = { showScanner = false },
@@ -2716,7 +2891,9 @@ fun TenantMaintenanceScreen(
     viewModel: TenantViewModel,
     currentUser: UserProfile = UserProfile(),
     openCreateDialogImmediately: Boolean = false,
-    onConsumeCreateDialogTrigger: () -> Unit = {}
+    onConsumeCreateDialogTrigger: () -> Unit = {},
+    initialScanPrefill: MaintenanceScanPrefill? = null,
+    onConsumeScanPrefill: () -> Unit = {}
 ) {
     val activeLease by viewModel.activeLease.collectAsStateWithLifecycle()
     val linkedLeases by viewModel.linkedLeases.collectAsStateWithLifecycle()
@@ -2732,16 +2909,20 @@ fun TenantMaintenanceScreen(
 
     var selectedFilter by remember { mutableStateOf(MaintenanceTicketFilter.ALL) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var activeDialogPrefill by remember { mutableStateOf<MaintenanceScanPrefill?>(null) }
     var followUpRequest by remember { mutableStateOf<MaintenanceRequest?>(null) }
     var lightboxState by remember { mutableStateOf<PhotoLightboxState?>(null) }
 
-    LaunchedEffect(openCreateDialogImmediately, unitTargets, maintenanceState) {
-        if (openCreateDialogImmediately) {
+    LaunchedEffect(openCreateDialogImmediately, initialScanPrefill, unitTargets, maintenanceState) {
+        if (openCreateDialogImmediately || initialScanPrefill != null) {
             if (unitTargets.isNotEmpty()) {
+                activeDialogPrefill = initialScanPrefill
                 showCreateDialog = true
                 onConsumeCreateDialogTrigger()
+                if (initialScanPrefill != null) onConsumeScanPrefill()
             } else if (maintenanceState !is UiState.Loading) {
                 onConsumeCreateDialogTrigger()
+                if (initialScanPrefill != null) onConsumeScanPrefill()
             }
         }
     }
@@ -2774,7 +2955,13 @@ fun TenantMaintenanceScreen(
                 )
             }
             when (val st = maintenanceState) {
-                is UiState.Loading -> item { LoadingStateBox("Loading repair tickets...") }
+                is UiState.Loading -> item(key = "tenant_maintenance_skeleton") {
+                    DashboardCardListSkeleton(
+                        count = 3,
+                        variant = DashboardSkeletonVariant.OPERATIONS_CARD,
+                        testTag = "tenant_maintenance_skeleton"
+                    )
+                }
                 is UiState.Error -> item { ErrorBannerCard(st.message) }
                 is UiState.Success -> {
                     item {
@@ -2864,9 +3051,13 @@ fun TenantMaintenanceScreen(
     if (showCreateDialog && unitTargets.isNotEmpty()) {
         MaintenanceSubmissionScreenDialog(
             unitTargets = unitTargets,
-            initialUnitId = activeLease?.unitId,
+            initialUnitId = activeDialogPrefill?.targetUnitId ?: activeLease?.unitId,
+            initialScanPrefill = activeDialogPrefill,
             isBusy = busy,
-            onDismiss = { showCreateDialog = false },
+            onDismiss = {
+                showCreateDialog = false
+                activeDialogPrefill = null
+            },
             onSubmit = { target, title, desc, cat, prio, imgs ->
                 val submitterName = currentUser.fullName.ifBlank { target.lease?.tenantName ?: "Tenant" }
                 viewModel.submitMaintenanceForUnit(
@@ -2880,6 +3071,7 @@ fun TenantMaintenanceScreen(
                     submitterName = submitterName
                 ) {
                     showCreateDialog = false
+                    activeDialogPrefill = null
                 }
             }
         )

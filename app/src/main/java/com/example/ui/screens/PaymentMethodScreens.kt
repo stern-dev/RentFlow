@@ -81,10 +81,11 @@ import com.example.domain.model.PaymentRoleScope
 import com.example.domain.model.SavedPaymentMethod
 import com.example.domain.model.UserRole
 import com.example.ui.components.ConfirmationDialog
+import com.example.ui.components.DashboardCardListSkeleton
+import com.example.ui.components.DashboardSkeletonVariant
 import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
-import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.PillTone
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SensitiveScreenScopeEffect
@@ -406,7 +407,13 @@ fun PaymentMethodSelectionScreen(
                 }
 
                 when (methodsState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading saved Kenya payment methods...") }
+                    is UiState.Loading -> item(key = "payment_methods_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.PAYMENT_METHOD_CARD,
+                            testTag = "payment_methods_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(methodsState.message) }
                     is UiState.Success -> {
                         val filtered = if (activeFilter.type == null) {

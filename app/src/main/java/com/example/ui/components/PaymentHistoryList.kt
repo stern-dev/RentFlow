@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -75,28 +77,36 @@ fun PaymentHistoryList(
     paymentReceiptsByInvoiceId: Map<String, PaymentReceiptPdf> = emptyMap(),
     onPreviewReceipt: ((PaymentHistoryEntry, PaymentReceiptPdf?) -> Unit)? = null
 ) {
-    when (historyState) {
-        is UiState.Loading -> {
+    val stage = when (historyState) {
+        is UiState.Loading -> "loading"
+        is UiState.Error -> "error"
+        is UiState.Success -> "success"
+    }
+    Crossfade(
+        targetState = stage,
+        animationSpec = tween(durationMillis = 220),
+        label = "payment_history_crossfade",
+        modifier = modifier.fillMaxSize()
+    ) { currentStage ->
+    when (currentStage) {
+        "loading" -> {
+            PaymentHistorySkeleton(
+                contentPadding = contentPadding,
+                testTag = "tenant_payment_history_skeleton"
+            )
+        }
+        "error" -> {
+            val errMsg = (historyState as? UiState.Error)?.message ?: "Unable to load payment history"
             Box(
-                contentAlignment = Alignment.Center,
-                modifier = modifier
+                modifier = Modifier
                     .fillMaxSize()
                     .padding(16.dp)
             ) {
-                LoadingStateBox("Loading payment history...")
+                ErrorBannerCard(errMsg)
             }
         }
-        is UiState.Error -> {
-            Box(
-                modifier = modifier
-                    .fillMaxSize()
-                    .padding(16.dp)
-            ) {
-                ErrorBannerCard(historyState.message)
-            }
-        }
-        is UiState.Success -> {
-            val summary = historyState.data
+        else -> {
+            val summary = (historyState as? UiState.Success)?.data ?: return@Crossfade
             if (summary.entries.isEmpty()) {
                 Box(
                     modifier = modifier
@@ -108,7 +118,7 @@ fun PaymentHistoryList(
                         message = "Once your rent invoices are settled or partially paid, your yearly KES totals and Paid, Late, or Partial badges will appear here."
                     )
                 }
-                return
+                return@Crossfade
             }
 
             val availableYears = remember(summary.annualSummaries) {
@@ -215,6 +225,7 @@ fun PaymentHistoryList(
                 }
             }
         }
+    }
     }
 }
 

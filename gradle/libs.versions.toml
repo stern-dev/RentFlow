@@ -48,6 +48,8 @@ work = "2.10.0"
 zxingCore = "3.5.4"
 haze = "1.5.4"
 firebasePerfPlugin = "2.0.2"
+mlkitDocumentScanner = "16.0.0"
+mlkitTextRecognition = "16.0.1"
 
 
 [libraries]
@@ -112,6 +114,8 @@ androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx"
 androidx-work-testing = { group = "androidx.work", name = "work-testing", version.ref = "work" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
+mlkit-document-scanner = { group = "com.google.android.gms", name = "play-services-mlkit-document-scanner", version.ref = "mlkitDocumentScanner" }
+mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 
 
 [plugins]

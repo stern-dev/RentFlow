@@ -292,7 +292,11 @@ val TenantPreviewDocument.annotationTarget: DocumentAnnotationTarget?
             }
         }
         is TenantPreviewDocument.VaultDoc -> {
-            if (document.id.isNotBlank()) {
+            if (document.id.isNotBlank() &&
+                !document.isAccountVault() &&
+                document.orgId.isNotBlank() &&
+                document.propertyId.isNotBlank()
+            ) {
                 DocumentAnnotationTarget(
                     documentId = document.id,
                     documentSource = DocumentAnnotation.SOURCE_SCANNED_DOCUMENT,

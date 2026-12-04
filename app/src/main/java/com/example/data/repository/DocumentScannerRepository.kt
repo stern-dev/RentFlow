@@ -8,6 +8,8 @@ import com.example.data.firebase.handleFirestoreError
 import com.example.data.performance.PerformanceMonitor
 import com.example.domain.model.AppNotification
 import com.example.domain.model.AuditLog
+import com.example.domain.model.DocumentOcrSource
+import com.example.domain.model.DocumentStorageScope
 import com.example.domain.model.DocumentType
 import com.example.domain.model.Lease
 import com.example.domain.model.NotificationType
@@ -71,6 +73,108 @@ class DocumentScannerRepository(
             .guardFirestoreReads(OperationType.LIST, "scanned_documents")
     }
 
+    fun observeAccountVaultDocuments(userId: String): Flow<List<ScannedDocument>> {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) return flowOf(emptyList())
+        return db.collection("scanned_documents")
+            .whereEqualTo("ownerUid", cleanUid)
+            .whereEqualTo("storageScope", DocumentStorageScope.ACCOUNT_VAULT.name)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ScannedDocument::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .guardFirestoreReads(OperationType.LIST, "scanned_documents")
+    }
+
+    suspend fun uploadAccountScannedDocument(
+        documentType: DocumentType,
+        title: String,
+        notes: String?,
+        filterMode: ScanFilterMode,
+        pageImageRefs: List<String>,
+        extractedReference: String? = null,
+        extractedAmountCents: Long? = null,
+        extractedDateText: String? = null,
+        extractedSummary: String? = null,
+        aiExtracted: Boolean = false,
+        ocrSource: DocumentOcrSource = if (aiExtracted) DocumentOcrSource.ML_KIT else DocumentOcrSource.NONE,
+        uploaderName: String,
+        uploaderRole: UserRole
+    ): Result<String> {
+        val docRef = db.collection("scanned_documents").document()
+        return PerformanceMonitor.traceResultOperation(
+            traceName = "net_fs_upload_account_scanned_doc",
+            attributes = mapOf(
+                "doc_type" to documentType.name,
+                "role" to uploaderRole.name,
+                "scope" to DocumentStorageScope.ACCOUNT_VAULT.name
+            )
+        ) {
+            try {
+                val uid = requireUserId()
+                val cleanTitle = title.trim().ifBlank { documentType.label }
+                require(cleanTitle.length in 2..140) { "Document title must be 2–140 characters." }
+                require(pageImageRefs.isNotEmpty() && pageImageRefs.size <= ScannedDocument.MAX_PAGES) {
+                    "Attach between 1 and ${ScannedDocument.MAX_PAGES} scanned pages."
+                }
+                val totalChars = pageImageRefs.sumOf { it.length }
+                require(totalChars <= ScannedDocument.MAX_TOTAL_PAYLOAD_CHARS) {
+                    "Scanned document pages exceed the Firestore document size budget."
+                }
+                require(
+                    pageImageRefs.all {
+                        it.startsWith("data:image/jpeg;base64,") && it.length <= ScannedDocument.MAX_SINGLE_PAGE_CHARS
+                    }
+                ) {
+                    "All scanned pages must be compressed JPEG data URIs."
+                }
+
+                val isTenantRole = uploaderRole == UserRole.TENANT
+                val doc = ScannedDocument(
+                    id = docRef.id,
+                    orgId = "",
+                    propertyId = "",
+                    propertyName = "",
+                    unitId = "",
+                    unitNumber = "",
+                    ownerUid = uid,
+                    managerUids = emptyList(),
+                    authorizedUids = listOf(uid),
+                    leaseId = null,
+                    tenantUid = if (isTenantRole) uid else null,
+                    tenantName = if (isTenantRole) uploaderName.trim().ifBlank { null } else null,
+                    paymentId = null,
+                    expenseId = null,
+                    storageScope = DocumentStorageScope.ACCOUNT_VAULT.name,
+                    ocrSource = ocrSource.name,
+                    documentType = documentType.name,
+                    title = cleanTitle,
+                    notes = notes,
+                    filterMode = filterMode.name,
+                    pageImageRefs = pageImageRefs,
+                    extractedReference = extractedReference,
+                    extractedAmountCents = extractedAmountCents,
+                    extractedDateText = extractedDateText,
+                    extractedSummary = extractedSummary,
+                    aiExtracted = aiExtracted,
+                    tenantVisible = isTenantRole,
+                    uploadedByUid = uid,
+                    uploadedByName = uploaderName,
+                    uploadedByRole = uploaderRole.name
+                )
+
+                docRef.set(doc.toCreateMap()).await()
+                Result.success(docRef.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                Result.failure(e)
+            }
+        }
+    }
+
     suspend fun uploadScannedDocument(
         unit: RentalUnit,
         lease: Lease? = null,
@@ -84,6 +188,7 @@ class DocumentScannerRepository(
         extractedDateText: String? = null,
         extractedSummary: String? = null,
         aiExtracted: Boolean = false,
+        ocrSource: DocumentOcrSource = if (aiExtracted) DocumentOcrSource.GEMINI_AI else DocumentOcrSource.NONE,
         tenantVisible: Boolean = true,
         paymentId: String? = null,
         expenseId: String? = null,
@@ -165,6 +270,8 @@ class DocumentScannerRepository(
                     extractedSummary = extractedSummary,
                     aiExtracted = aiExtracted,
                     tenantVisible = resolvedTenantVisible,
+                    storageScope = DocumentStorageScope.UNIT_VAULT.name,
+                    ocrSource = ocrSource.name,
                     uploadedByUid = uid,
                     uploadedByName = uploaderName,
                     uploadedByRole = uploaderRole.name
@@ -238,9 +345,11 @@ class DocumentScannerRepository(
             val cleanNotes = notes?.trim()?.take(800)?.takeIf { it.isNotBlank() }
             val updates = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
-                "tenantVisible" to tenantVisible,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (!document.isAccountVault()) {
+                updates["tenantVisible"] = tenantVisible
+            }
             if (cleanNotes != null) {
                 updates["notes"] = cleanNotes
             } else if (!document.notes.isNullOrBlank()) {

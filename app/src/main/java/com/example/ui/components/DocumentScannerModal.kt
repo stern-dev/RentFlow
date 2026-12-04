@@ -1,11 +1,13 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -55,10 +57,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -117,10 +121,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.ai.ScanOcrUiState
 import com.example.domain.finance.CurrencyUtils
+import com.example.domain.model.DocumentOcrSource
+import com.example.domain.model.DocumentStorageScope
 import com.example.domain.model.DocumentType
 import com.example.domain.model.ScanFilterMode
 import com.example.domain.model.ScannedDocument
 import com.example.ui.media.DocumentScanProcessor
+import com.example.ui.media.MlKitDocumentScannerHelper
 import com.example.ui.media.NormalizedCropRect
 import com.example.ui.theme.BrushedSilver
 import com.example.ui.theme.CobaltLight
@@ -128,6 +135,7 @@ import com.example.ui.theme.MidnightInk
 import com.example.ui.theme.MutedCobalt
 import com.example.ui.theme.PaperWhite
 import com.example.ui.theme.StatusError
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import java.io.File
 import kotlin.math.hypot
 import kotlinx.coroutines.launch
@@ -143,7 +151,9 @@ data class PendingScanPayload(
     val extractedDateText: String?,
     val extractedSummary: String?,
     val aiExtracted: Boolean,
-    val tenantVisible: Boolean
+    val tenantVisible: Boolean,
+    val storageScope: DocumentStorageScope = DocumentStorageScope.UNIT_VAULT,
+    val ocrSource: DocumentOcrSource = if (aiExtracted) DocumentOcrSource.GEMINI_AI else DocumentOcrSource.NONE
 )
 
 private data class EditableScanPage(
@@ -157,13 +167,21 @@ private data class EditableScanPage(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DocumentScannerModal(
-    unitLabel: String,
+    unitLabel: String? = null,
     tenantLabel: String? = null,
     allowedDocumentTypes: List<DocumentType> = DocumentType.entries,
+    accountAllowedDocumentTypes: List<DocumentType> = DocumentType.entries,
     initialDocumentType: DocumentType = DocumentType.LEASE_AGREEMENT,
     allowTenantVisibilityToggle: Boolean = true,
     initialTenantVisible: Boolean = true,
+    allowAccountStorageOption: Boolean = false,
+    defaultStorageScope: DocumentStorageScope = if (unitLabel.isNullOrBlank()) {
+        DocumentStorageScope.ACCOUNT_VAULT
+    } else {
+        DocumentStorageScope.UNIT_VAULT
+    },
     scanOcrState: ScanOcrUiState,
+    onExtractWithMlKit: ((List<Bitmap>, DocumentType?) -> Unit)? = null,
     onExtractWithAi: (Bitmap, DocumentType?) -> Unit,
     onClearOcr: () -> Unit,
     confirmButtonLabel: String? = null,
@@ -172,11 +190,30 @@ fun DocumentScannerModal(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val safeTypes = remember(allowedDocumentTypes) {
-        allowedDocumentTypes.ifEmpty { DocumentType.entries }
+    val hasUnitDestination = !unitLabel.isNullOrBlank()
+    var selectedScope by remember(hasUnitDestination, defaultStorageScope) {
+        mutableStateOf(
+            if (!hasUnitDestination) DocumentStorageScope.ACCOUNT_VAULT
+            else defaultStorageScope
+        )
+    }
+    val isAccountScope = selectedScope == DocumentStorageScope.ACCOUNT_VAULT || !hasUnitDestination
+    val destinationLabel = if (isAccountScope) {
+        stringResource(R.string.doc_vault_account_storage_label)
+    } else {
+        unitLabel!!
+    }
+    val safeTypes = remember(allowedDocumentTypes, accountAllowedDocumentTypes, isAccountScope) {
+        val raw = if (isAccountScope) accountAllowedDocumentTypes else allowedDocumentTypes
+        raw.ifEmpty { DocumentType.entries }
     }
     var selectedType by remember {
         mutableStateOf(if (initialDocumentType in safeTypes) initialDocumentType else safeTypes.first())
+    }
+    LaunchedEffect(safeTypes) {
+        if (selectedType !in safeTypes) {
+            selectedType = safeTypes.first()
+        }
     }
     var title by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
@@ -185,6 +222,7 @@ fun DocumentScannerModal(
     var extractedDateText by remember { mutableStateOf("") }
     var extractedSummary by remember { mutableStateOf("") }
     var aiExtracted by remember { mutableStateOf(false) }
+    var ocrSource by remember { mutableStateOf(DocumentOcrSource.NONE) }
     var tenantVisible by remember { mutableStateOf(initialTenantVisible) }
     var visibilityTouched by remember { mutableStateOf(false) }
 
@@ -194,18 +232,22 @@ fun DocumentScannerModal(
     var isCameraStep by remember { mutableStateOf(true) }
     var isCropping by remember { mutableStateOf(false) }
     var isEncoding by remember { mutableStateOf(false) }
+    var isLaunchingMlKit by remember { mutableStateOf(false) }
+    var localOcrState by remember { mutableStateOf<ScanOcrUiState>(ScanOcrUiState.Idle) }
     var localError by remember { mutableStateOf<String?>(null) }
+
+    val effectiveOcrState = if (scanOcrState !is ScanOcrUiState.Idle) scanOcrState else localOcrState
 
     LaunchedEffect(Unit) { onClearOcr() }
     DisposableEffect(Unit) { onDispose { onClearOcr() } }
 
-    LaunchedEffect(scanOcrState) {
-        if (scanOcrState is ScanOcrUiState.Success) {
-            val ext = scanOcrState.extraction
+    LaunchedEffect(effectiveOcrState) {
+        if (effectiveOcrState is ScanOcrUiState.Success) {
+            val ext = effectiveOcrState.extraction
             if (title.isBlank()) title = ext.title
             if (ext.documentType in safeTypes) {
                 selectedType = ext.documentType
-                if (!visibilityTouched && allowTenantVisibilityToggle) {
+                if (!visibilityTouched && allowTenantVisibilityToggle && !isAccountScope) {
                     tenantVisible = ext.documentType in listOf(DocumentType.LEASE_AGREEMENT, DocumentType.PAYMENT_RECEIPT)
                 }
             }
@@ -216,19 +258,113 @@ fun DocumentScannerModal(
             if (!ext.documentDate.isNullOrBlank()) extractedDateText = ext.documentDate
             if (ext.summary.isNotBlank()) extractedSummary = ext.summary
             aiExtracted = true
+            ocrSource = ext.source
+        }
+    }
+
+    fun triggerOnDeviceMlKitOcr(bitmapsOverride: List<Bitmap>? = null) {
+        val targetBitmaps = bitmapsOverride ?: pages.map { page ->
+            DocumentScanProcessor.processPagePreview(
+                source = page.rawBitmap,
+                cropRect = page.cropRect,
+                rotationDegrees = page.rotationDegrees,
+                filterMode = page.filterMode,
+                previewMaxDimPx = 1280
+            )
+        }
+        if (targetBitmaps.isEmpty()) return
+        val callback = onExtractWithMlKit
+        if (callback != null) {
+            callback(targetBitmaps, selectedType)
+        } else {
+            scope.launch {
+                localOcrState = ScanOcrUiState.Loading
+                val res = MlKitDocumentScannerHelper.recognizeTextFromBitmaps(targetBitmaps, selectedType)
+                localOcrState = res.fold(
+                    onSuccess = { ScanOcrUiState.Success(it.copy(source = DocumentOcrSource.ML_KIT)) },
+                    onFailure = { ScanOcrUiState.Error(it.localizedMessage ?: "On-device OCR failed.") }
+                )
+            }
+        }
+    }
+
+    fun appendBitmapPages(newBitmaps: List<Bitmap>, autoRunMlKitOcr: Boolean = true) {
+        if (newBitmaps.isEmpty()) return
+        val wasEmpty = pages.isEmpty()
+        var addedAny = false
+        for (bmp in newBitmaps) {
+            if (pages.size >= ScannedDocument.MAX_PAGES) {
+                localError = "Maximum ${ScannedDocument.MAX_PAGES} pages per document."
+                break
+            }
+            pages.add(EditableScanPage(id = nextPageId++, rawBitmap = bmp))
+            addedAny = true
+        }
+        if (addedAny) {
+            selectedPageIdx = pages.lastIndex
+            isCameraStep = false
+            isCropping = false
+            localError = null
+            if (autoRunMlKitOcr && (wasEmpty || !aiExtracted)) {
+                triggerOnDeviceMlKitOcr(pages.map { it.rawBitmap })
+            }
         }
     }
 
     fun appendBitmapPage(bmp: Bitmap) {
-        if (pages.size >= ScannedDocument.MAX_PAGES) {
-            localError = "Maximum ${ScannedDocument.MAX_PAGES} pages per document."
+        appendBitmapPages(listOf(bmp), autoRunMlKitOcr = true)
+    }
+
+    val mlKitUnavailableText = stringResource(R.string.doc_scanner_mlkit_unavailable)
+
+    val mlKitScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        isLaunchingMlKit = false
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val resultPages = scanResult?.pages.orEmpty()
+            if (resultPages.isNotEmpty()) {
+                scope.launch {
+                    val remaining = (ScannedDocument.MAX_PAGES - pages.size).coerceAtLeast(0)
+                    val decoded = resultPages.take(remaining).mapNotNull { page ->
+                        DocumentScanProcessor.decodeUriForEditing(context, page.imageUri)
+                    }
+                    if (decoded.isNotEmpty()) {
+                        appendBitmapPages(decoded, autoRunMlKitOcr = true)
+                    } else {
+                        localError = "Could not decode pages returned by ML Kit Document Scanner."
+                    }
+                }
+            }
+        }
+    }
+
+    fun launchMlKitDocumentScanner() {
+        val activity = MlKitDocumentScannerHelper.findActivity(context)
+        if (activity == null) {
+            localError = mlKitUnavailableText
             return
         }
-        pages.add(EditableScanPage(id = nextPageId++, rawBitmap = bmp))
-        selectedPageIdx = pages.lastIndex
-        isCameraStep = false
-        isCropping = false
+        val remaining = (ScannedDocument.MAX_PAGES - pages.size).coerceAtLeast(1)
+        isLaunchingMlKit = true
         localError = null
+        scope.launch {
+            MlKitDocumentScannerHelper.requestScannerIntentSender(activity, remaining).fold(
+                onSuccess = { sender ->
+                    runCatching {
+                        mlKitScannerLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                    }.onFailure {
+                        isLaunchingMlKit = false
+                        localError = mlKitUnavailableText
+                    }
+                },
+                onFailure = {
+                    isLaunchingMlKit = false
+                    localError = mlKitUnavailableText
+                }
+            )
+        }
     }
 
     val galleryLauncher = rememberLauncherForActivityResult(
@@ -269,8 +405,8 @@ fun DocumentScannerModal(
                                 Text(stringResource(R.string.doc_scanner_title), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = buildString {
-                                        append(unitLabel)
-                                        if (!tenantLabel.isNullOrBlank()) append(" • $tenantLabel")
+                                        append(destinationLabel)
+                                        if (!tenantLabel.isNullOrBlank() && !isAccountScope) append(" • $tenantLabel")
                                         if (pages.isNotEmpty()) append(" • ${pages.size}/${ScannedDocument.MAX_PAGES}p")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -308,7 +444,9 @@ fun DocumentScannerModal(
                     CameraCaptureStep(
                         modifier = Modifier.fillMaxSize().padding(innerPadding),
                         hasExistingPages = pages.isNotEmpty(),
+                        isLaunchingMlKit = isLaunchingMlKit,
                         errorMessage = localError,
+                        onLaunchMlKitScan = ::launchMlKitDocumentScanner,
                         onBackToReview = { isCameraStep = false },
                         onBitmapCaptured = { bmp -> appendBitmapPage(bmp) },
                         onPickFromGallery = {
@@ -354,7 +492,36 @@ fun DocumentScannerModal(
                             .padding(16.dp)
                     ) {
                         if (!localError.isNullOrBlank()) ErrorBannerCard(localError!!)
-                        if (scanOcrState is ScanOcrUiState.Error) ErrorBannerCard(scanOcrState.message)
+                        if (effectiveOcrState is ScanOcrUiState.Error) ErrorBannerCard(effectiveOcrState.message)
+
+                        if (allowAccountStorageOption && hasUnitDestination) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = stringResource(R.string.doc_scanner_storage_scope_label),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = selectedScope == DocumentStorageScope.ACCOUNT_VAULT,
+                                        onClick = { selectedScope = DocumentStorageScope.ACCOUNT_VAULT },
+                                        label = { Text(stringResource(R.string.doc_scanner_scope_account)) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("doc_scanner_scope_account_chip")
+                                    )
+                                    FilterChip(
+                                        selected = selectedScope == DocumentStorageScope.UNIT_VAULT,
+                                        onClick = { selectedScope = DocumentStorageScope.UNIT_VAULT },
+                                        label = { Text("${stringResource(R.string.doc_scanner_scope_unit)} ($unitLabel)") },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("doc_scanner_scope_unit_chip")
+                                    )
+                                }
+                            }
+                        } else if (isAccountScope) {
+                            StatusPill("Saving to My Account Storage", PillTone.INFO)
+                        }
 
                         // Interactive preview / crop stage
                         Card(
@@ -492,34 +659,60 @@ fun DocumentScannerModal(
                             }
                         }
 
-                        // Smart AI OCR Extraction
-                        OutlinedButton(
-                            onClick = {
-                                val ocrSource = DocumentScanProcessor.processPagePreview(
-                                    currentPage.rawBitmap,
-                                    currentPage.cropRect,
-                                    currentPage.rotationDegrees,
-                                    currentPage.filterMode,
-                                    1280
-                                )
-                                onExtractWithAi(ocrSource, selectedType)
-                            },
-                            enabled = scanOcrState !is ScanOcrUiState.Loading && !isEncoding,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("doc_scanner_ai_extract_button")
+                        // On-Device ML Kit OCR + Optional Gemini AI Refinement
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (scanOcrState is ScanOcrUiState.Loading) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Reading Document with AI...")
-                            } else {
+                            Button(
+                                onClick = { triggerOnDeviceMlKitOcr() },
+                                enabled = effectiveOcrState !is ScanOcrUiState.Loading && !isEncoding,
+                                colors = ButtonDefaults.buttonColors(containerColor = MutedCobalt),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("doc_scanner_mlkit_ocr_button")
+                            ) {
+                                if (effectiveOcrState is ScanOcrUiState.Loading) {
+                                    CircularProgressIndicator(color = PaperWhite, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reading Text…", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                } else {
+                                    Icon(Icons.Filled.TextSnippet, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("On-Device OCR", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val aiSourceBitmap = DocumentScanProcessor.processPagePreview(
+                                        currentPage.rawBitmap,
+                                        currentPage.cropRect,
+                                        currentPage.rotationDegrees,
+                                        currentPage.filterMode,
+                                        1280
+                                    )
+                                    onExtractWithAi(aiSourceBitmap, selectedType)
+                                },
+                                enabled = effectiveOcrState !is ScanOcrUiState.Loading && !isEncoding,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("doc_scanner_ai_extract_button")
+                            ) {
                                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.doc_scanner_smart_extract))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.doc_scanner_smart_extract), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
                         if (aiExtracted) {
-                            StatusPill("AI Smart Extraction Applied", PillTone.INFO)
+                            val badgeLabel = when (ocrSource) {
+                                DocumentOcrSource.ML_KIT -> "ML Kit On-Device OCR Applied"
+                                DocumentOcrSource.GEMINI_AI -> "AI Smart Extraction Applied"
+                                DocumentOcrSource.NONE -> "OCR Extraction Applied"
+                            }
+                            StatusPill(badgeLabel, PillTone.INFO)
                         }
 
                         Text("Document Category", style = MaterialTheme.typography.labelMedium)
@@ -529,11 +722,12 @@ fun DocumentScannerModal(
                                     selected = selectedType == dt,
                                     onClick = {
                                         selectedType = dt
-                                        if (!visibilityTouched && allowTenantVisibilityToggle) {
+                                        if (!visibilityTouched && allowTenantVisibilityToggle && !isAccountScope) {
                                             tenantVisible = dt in listOf(DocumentType.LEASE_AGREEMENT, DocumentType.PAYMENT_RECEIPT)
                                         }
                                     },
-                                    label = { Text(dt.label) }
+                                    label = { Text(dt.label) },
+                                    modifier = Modifier.testTag("doc_scanner_type_${dt.name.lowercase()}")
                                 )
                             }
                         }
@@ -542,7 +736,7 @@ fun DocumentScannerModal(
                             value = title,
                             onValueChange = { title = it; localError = null },
                             label = { Text("Document Title") },
-                            placeholder = { Text("e.g. ${selectedType.label} — $unitLabel") },
+                            placeholder = { Text("e.g. ${selectedType.label} — $destinationLabel") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("doc_scanner_title_input")
                         )
@@ -584,14 +778,14 @@ fun DocumentScannerModal(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "AI Summary: $extractedSummary",
+                                    text = "OCR Summary: $extractedSummary",
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(10.dp)
                                 )
                             }
                         }
 
-                        if (allowTenantVisibilityToggle) {
+                        if (allowTenantVisibilityToggle && !isAccountScope) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -615,7 +809,7 @@ fun DocumentScannerModal(
 
                         Button(
                             onClick = {
-                                val resolvedTitle = title.trim().ifBlank { "${selectedType.label} • $unitLabel" }
+                                val resolvedTitle = title.trim().ifBlank { "${selectedType.label} • $destinationLabel" }
                                 if (resolvedTitle.length < 2) {
                                     localError = "Enter a document title."
                                     return@Button
@@ -639,6 +833,11 @@ fun DocumentScannerModal(
                                         onSuccess = { refs ->
                                             val parsedAmount = extractedAmountText.trim().takeIf { it.isNotBlank() }
                                                 ?.let { CurrencyUtils.parseKesToCents(it) }
+                                            val resolvedScope = if (isAccountScope) {
+                                                DocumentStorageScope.ACCOUNT_VAULT
+                                            } else {
+                                                DocumentStorageScope.UNIT_VAULT
+                                            }
                                             onConfirmScan(
                                                 PendingScanPayload(
                                                     documentType = selectedType,
@@ -651,7 +850,9 @@ fun DocumentScannerModal(
                                                     extractedDateText = extractedDateText.trim().takeIf { it.isNotBlank() },
                                                     extractedSummary = extractedSummary.trim().takeIf { it.isNotBlank() },
                                                     aiExtracted = aiExtracted,
-                                                    tenantVisible = if (allowTenantVisibilityToggle) tenantVisible else true
+                                                    tenantVisible = if (isAccountScope || !allowTenantVisibilityToggle) true else tenantVisible,
+                                                    storageScope = resolvedScope,
+                                                    ocrSource = ocrSource
                                                 )
                                             )
                                         },
@@ -684,7 +885,9 @@ fun DocumentScannerModal(
 private fun CameraCaptureStep(
     modifier: Modifier,
     hasExistingPages: Boolean,
+    isLaunchingMlKit: Boolean,
     errorMessage: String?,
+    onLaunchMlKitScan: () -> Unit,
     onBackToReview: () -> Unit,
     onBitmapCaptured: (Bitmap) -> Unit,
     onPickFromGallery: () -> Unit,
@@ -713,6 +916,40 @@ private fun CameraCaptureStep(
         modifier = modifier.background(MidnightInk).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Button(
+            onClick = onLaunchMlKitScan,
+            enabled = !isLaunchingMlKit && !isCapturing,
+            shape = RoundedCornerShape(999.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = MutedCobalt),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .testTag("doc_scanner_mlkit_scan_button")
+        ) {
+            if (isLaunchingMlKit) {
+                CircularProgressIndicator(color = PaperWhite, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Opening ML Kit Scanner…", color = PaperWhite)
+            } else {
+                Icon(Icons.Filled.DocumentScanner, contentDescription = null, tint = PaperWhite, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = stringResource(R.string.doc_scanner_mlkit_smart_scan),
+                        color = PaperWhite,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = stringResource(R.string.doc_scanner_mlkit_subtitle),
+                        color = PaperWhite.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         if (!errorMessage.isNullOrBlank()) ErrorBannerCard(errorMessage)
 
         Box(

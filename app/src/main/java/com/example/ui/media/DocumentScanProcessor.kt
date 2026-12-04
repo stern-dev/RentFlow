@@ -391,9 +391,13 @@ object DocumentScanProcessor {
                         val subtitle = buildString {
                             append(document.typeEnum().label)
                             append(" • ")
-                            append(document.propertyName)
-                            if (document.unitNumber.isNotBlank()) {
-                                append(" (Unit ${document.unitNumber})")
+                            if (document.isAccountVault() || document.propertyName.isBlank()) {
+                                append("Personal Account Storage")
+                            } else {
+                                append(document.propertyName)
+                                if (document.unitNumber.isNotBlank()) {
+                                    append(" (Unit ${document.unitNumber})")
+                                }
                             }
                         }
                         canvas.drawText(subtitle.take(86), margin, 50f, subHeaderPaint)

@@ -81,6 +81,7 @@ import com.example.domain.model.LeaseStatus
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import com.example.data.ai.ScanOcrUiState
+import com.example.domain.model.DocumentStorageScope
 import com.example.domain.model.DocumentType
 import com.example.domain.model.MpesaReceiptStatus
 import com.example.domain.model.Payment
@@ -107,8 +108,9 @@ import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.IssueDraftInvoiceDialog
+import com.example.ui.components.DashboardCardListSkeleton
+import com.example.ui.components.DashboardSkeletonVariant
 import com.example.ui.components.LateFeeSweepDialog
-import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.PendingScanPayload
 import com.example.ui.components.PillTone
 import com.example.ui.components.RecurringScheduleEditorDialog
@@ -212,6 +214,7 @@ fun LandlordFinanceScreen(
         }
     }
     var showFinanceVault by remember { mutableStateOf(false) }
+    var showFinanceVaultScanner by remember { mutableStateOf(false) }
     var unitForVaultScan by remember { mutableStateOf<RentalUnit?>(null) }
     var showQuickPasteMpesaDialog by remember { mutableStateOf(false) }
     var showAutoBillingSweepDialog by remember { mutableStateOf(false) }
@@ -394,6 +397,7 @@ fun LandlordFinanceScreen(
             selectedSavedMethod = selectedSavedMethod,
             scanOcrState = scanOcrState,
             onExtractWithAi = { bmp, hint -> viewModel.extractDocumentWithAi(bmp, hint) },
+            onExtractWithMlKit = { bmps, hint -> viewModel.extractDocumentWithMlKit(bmps, hint) },
             onClearOcr = { viewModel.clearDocumentOcr() },
             onSelectSavedMethod = { methodId -> paymentMethodViewModel?.selectMethod(methodId) },
             onOpenPaymentMethods = {
@@ -428,6 +432,8 @@ fun LandlordFinanceScreen(
                                 extractedDateText = pendingScan.extractedDateText,
                                 extractedSummary = pendingScan.extractedSummary,
                                 aiExtracted = pendingScan.aiExtracted,
+                                ocrSource = pendingScan.ocrSource,
+                                storageScope = pendingScan.storageScope,
                                 tenantVisible = pendingScan.tenantVisible,
                                 paymentId = payId,
                                 uploaderName = currentUser.fullName,
@@ -449,6 +455,7 @@ fun LandlordFinanceScreen(
             isBusy = busy,
             scanOcrState = scanOcrState,
             onExtractWithAi = { bmp, hint -> viewModel.extractDocumentWithAi(bmp, hint) },
+            onExtractWithMlKit = { bmps, hint -> viewModel.extractDocumentWithMlKit(bmps, hint) },
             onClearOcr = { viewModel.clearDocumentOcr() },
             onDismiss = { showRecordExpenseDialog = false },
             onSubmit = { prop, cat, title, desc, amountCents, docRef, selectedUnit, pendingScan ->
@@ -475,6 +482,8 @@ fun LandlordFinanceScreen(
                                 extractedDateText = pendingScan.extractedDateText,
                                 extractedSummary = pendingScan.extractedSummary,
                                 aiExtracted = pendingScan.aiExtracted,
+                                ocrSource = pendingScan.ocrSource,
+                                storageScope = pendingScan.storageScope,
                                 tenantVisible = pendingScan.tenantVisible,
                                 expenseId = expenseId,
                                 uploaderName = currentUser.fullName,
@@ -493,15 +502,18 @@ fun LandlordFinanceScreen(
         val defaultUnit = units.firstOrNull()
         DocumentVaultDialog(
             title = "Financial Receipts & Scans",
-            subtitle = "Payment Slips & Expense Vouchers",
+            subtitle = "Payment Slips, Expense Vouchers & Account Storage",
             documents = scannedDocuments,
-            canUpload = defaultUnit != null,
+            canUpload = true,
             canDeleteDoc = { doc ->
                 doc.ownerUid == currentUser.userId || doc.uploadedByUid == currentUser.userId || currentUser.activeRoleEnum() == UserRole.ADMIN
             },
             canToggleTenantVisibility = true,
             isBusy = busy,
-            onScanNewDocument = { unitForVaultScan = defaultUnit },
+            onScanNewDocument = {
+                unitForVaultScan = defaultUnit
+                showFinanceVaultScanner = true
+            },
             onToggleTenantVisibility = { doc, visible ->
                 viewModel.updateScannedDocumentMetadata(doc, doc.title, doc.notes, visible)
             },
@@ -535,23 +547,33 @@ fun LandlordFinanceScreen(
         )
     }
 
-    unitForVaultScan?.let { targetUnit ->
-        val matchedLease = leases.firstOrNull { it.unitId == targetUnit.id && it.statusEnum() == LeaseStatus.ACTIVE }
+    if (showFinanceVaultScanner) {
+        val targetUnit = unitForVaultScan
+        val matchedLease = targetUnit?.let { u ->
+            leases.firstOrNull { it.unitId == u.id && it.statusEnum() == LeaseStatus.ACTIVE }
+        }
         DocumentScannerModal(
-            unitLabel = "${targetUnit.propertyName} • Unit ${targetUnit.unitNumber}",
+            unitLabel = targetUnit?.let { "${it.propertyName} • Unit ${it.unitNumber}" },
             tenantLabel = matchedLease?.tenantName,
             allowedDocumentTypes = DocumentType.entries,
+            accountAllowedDocumentTypes = DocumentType.entries,
             initialDocumentType = DocumentType.EXPENSE_RECEIPT,
-            allowTenantVisibilityToggle = true,
+            allowTenantVisibilityToggle = targetUnit != null,
             initialTenantVisible = false,
+            allowAccountStorageOption = targetUnit != null,
+            defaultStorageScope = if (targetUnit != null) DocumentStorageScope.UNIT_VAULT else DocumentStorageScope.ACCOUNT_VAULT,
             scanOcrState = scanOcrState,
             onExtractWithAi = { bmp, hint -> viewModel.extractDocumentWithAi(bmp, hint) },
+            onExtractWithMlKit = { bmps, hint -> viewModel.extractDocumentWithMlKit(bmps, hint) },
             onClearOcr = { viewModel.clearDocumentOcr() },
-            onDismiss = { unitForVaultScan = null },
+            onDismiss = {
+                showFinanceVaultScanner = false
+                unitForVaultScan = null
+            },
             onConfirmScan = { payload ->
                 viewModel.uploadScannedDocument(
-                    unit = targetUnit,
-                    lease = matchedLease,
+                    unit = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else targetUnit,
+                    lease = if (payload.storageScope == DocumentStorageScope.ACCOUNT_VAULT) null else matchedLease,
                     documentType = payload.documentType,
                     title = payload.title,
                     notes = payload.notes,
@@ -562,10 +584,13 @@ fun LandlordFinanceScreen(
                     extractedDateText = payload.extractedDateText,
                     extractedSummary = payload.extractedSummary,
                     aiExtracted = payload.aiExtracted,
+                    ocrSource = payload.ocrSource,
+                    storageScope = payload.storageScope,
                     tenantVisible = payload.tenantVisible,
                     uploaderName = currentUser.fullName,
                     uploaderRole = currentUser.activeRoleEnum()
                 ) {
+                    showFinanceVaultScanner = false
                     unitForVaultScan = null
                 }
             }
@@ -1078,7 +1103,13 @@ private fun InvoicesTab(
             }
         }
         when (invoicesState) {
-            is UiState.Loading -> item { LoadingStateBox("Loading invoices...") }
+            is UiState.Loading -> item(key = "landlord_invoices_skeleton") {
+                DashboardCardListSkeleton(
+                    count = 3,
+                    variant = DashboardSkeletonVariant.LEDGER_CARD,
+                    testTag = "landlord_invoices_skeleton"
+                )
+            }
             is UiState.Error -> item { ErrorBannerCard(invoicesState.message) }
             is UiState.Success -> {
                 val allInvoices = invoicesState.data
@@ -1499,7 +1530,13 @@ private fun PaymentsTab(
             }
         }
         when (paymentsState) {
-            is UiState.Loading -> item { LoadingStateBox("Loading payment ledger...") }
+            is UiState.Loading -> item(key = "landlord_payments_skeleton") {
+                DashboardCardListSkeleton(
+                    count = 3,
+                    variant = DashboardSkeletonVariant.LEDGER_CARD,
+                    testTag = "landlord_payments_skeleton"
+                )
+            }
             is UiState.Error -> item { ErrorBannerCard(paymentsState.message) }
             is UiState.Success -> {
                 val allPayments = paymentsState.data
@@ -1775,7 +1812,13 @@ private fun ExpensesTab(
             }
         }
         when (expensesState) {
-            is UiState.Loading -> item { LoadingStateBox("Loading expenses...") }
+            is UiState.Loading -> item(key = "landlord_expenses_skeleton") {
+                DashboardCardListSkeleton(
+                    count = 3,
+                    variant = DashboardSkeletonVariant.EXPENSE_CARD,
+                    testTag = "landlord_expenses_skeleton"
+                )
+            }
             is UiState.Error -> item { ErrorBannerCard(expensesState.message) }
             is UiState.Success -> {
                 if (expensesState.data.isEmpty()) {
@@ -1829,6 +1872,7 @@ private fun RecordLandlordPaymentDialog(
     selectedSavedMethod: SavedPaymentMethod? = null,
     scanOcrState: ScanOcrUiState = ScanOcrUiState.Idle,
     onExtractWithAi: (Bitmap, DocumentType?) -> Unit = { _, _ -> },
+    onExtractWithMlKit: (List<Bitmap>, DocumentType?) -> Unit = { _, _ -> },
     onClearOcr: () -> Unit = {},
     onSelectSavedMethod: (String?) -> Unit = {},
     onOpenPaymentMethods: (() -> Unit)? = null,
@@ -2009,6 +2053,7 @@ private fun RecordLandlordPaymentDialog(
             initialTenantVisible = true,
             scanOcrState = scanOcrState,
             onExtractWithAi = onExtractWithAi,
+            onExtractWithMlKit = onExtractWithMlKit,
             onClearOcr = onClearOcr,
             confirmButtonLabel = "Attach Slip & Fill",
             onDismiss = { showScanner = false },
@@ -2034,6 +2079,7 @@ private fun RecordExpenseDialog(
     isBusy: Boolean,
     scanOcrState: ScanOcrUiState = ScanOcrUiState.Idle,
     onExtractWithAi: (Bitmap, DocumentType?) -> Unit = { _, _ -> },
+    onExtractWithMlKit: (List<Bitmap>, DocumentType?) -> Unit = { _, _ -> },
     onClearOcr: () -> Unit = {},
     onDismiss: () -> Unit,
     onSubmit: (Property, ExpenseCategory, String, String, Long, String?, RentalUnit?, PendingScanPayload?) -> Unit
@@ -2151,6 +2197,7 @@ private fun RecordExpenseDialog(
             initialTenantVisible = false,
             scanOcrState = scanOcrState,
             onExtractWithAi = onExtractWithAi,
+            onExtractWithMlKit = onExtractWithMlKit,
             onClearOcr = onClearOcr,
             confirmButtonLabel = "Attach Receipt & Fill",
             onDismiss = { showScanner = false },

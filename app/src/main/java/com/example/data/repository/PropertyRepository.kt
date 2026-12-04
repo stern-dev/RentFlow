@@ -14,6 +14,7 @@ import com.example.domain.model.ApplicationStatus
 import com.example.domain.model.AuditLog
 import com.example.domain.model.EscalationType
 import com.example.domain.model.IssueStatus
+import com.example.domain.model.KycStatus
 import com.example.domain.model.Lease
 import com.example.domain.model.LeaseStatus
 import com.example.domain.model.MoveOutNoticeStatus
@@ -29,6 +30,7 @@ import com.example.domain.model.ReportedIssue
 import com.example.domain.model.SavedUnit
 import com.example.domain.model.UnitStatus
 import com.example.domain.model.UnitType
+import com.example.domain.security.TrustSealGenerator
 import com.example.domain.validation.PropertyUnitSchemas
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -340,6 +342,7 @@ class PropertyRepository(
                 val orgSnap = db.collection("organizations").document(orgId.trim()).get().await()
                 val org = orgSnap.toObject(Organization::class.java)
                 val orgVerified = org?.verified == true
+                val orgPaybillVerified = org?.paybillVerified == true
 
                 val candidate = Property(
                     orgId = orgId,
@@ -362,6 +365,7 @@ class PropertyRepository(
                     totalUnitsCount = 0L,
                     occupiedUnitsCount = 0L,
                     landlordVerified = orgVerified,
+                    paybillVerified = orgPaybillVerified,
                     mpesaPaybill = mpesaPaybill?.trim()?.take(20)?.takeIf { it.isNotBlank() } ?: org?.mpesaPaybill,
                     mpesaTill = mpesaTill?.trim()?.take(20)?.takeIf { it.isNotBlank() } ?: org?.mpesaTill,
                     mpesaAccountPrefix = mpesaAccountPrefix?.trim()?.take(24)?.takeIf { it.isNotBlank() },
@@ -681,6 +685,7 @@ class PropertyRepository(
                 imageRefs = imageRefs,
                 published = published,
                 landlordVerified = property.landlordVerified,
+                paybillVerified = property.paybillVerified,
                 mpesaPaybill = property.mpesaPaybill,
                 mpesaTill = property.mpesaTill,
                 mpesaAccountPrefix = property.mpesaAccountPrefix,
@@ -933,6 +938,10 @@ class PropertyRepository(
                 val uid = requireUserId()
                 require(applicantName.isNotBlank()) { "Applicant name is required" }
                 require(applicantPhone.length >= 7) { "Valid phone number is required" }
+                val userSnap = db.collection("users").document(uid).get().await()
+                val kycStatus = userSnap.getString("kycStatus")
+                val applicantIdVerified = kycStatus == KycStatus.OCR_VERIFIED.name ||
+                    kycStatus == KycStatus.ADMIN_APPROVED.name
                 val app = RentalApplication(
                     unitId = unit.id,
                     unitNumber = unit.unitNumber,
@@ -949,7 +958,8 @@ class PropertyRepository(
                     occupation = occupation?.trim()?.take(100),
                     desiredMoveInDate = desiredMoveInDate.trim().take(40),
                     notes = notes?.trim()?.take(800),
-                    status = ApplicationStatus.SUBMITTED.name
+                    status = ApplicationStatus.SUBMITTED.name,
+                    applicantIdVerified = applicantIdVerified
                 )
                 docRef.set(app.toCreateMap()).await()
 
@@ -1073,7 +1083,9 @@ class PropertyRepository(
         lateFeeEnabled: Boolean = true,
         noticePeriodDays: Long = 30L,
         autoBillingEnabled: Boolean = true,
-        billingLeadDays: Long = 5L
+        billingLeadDays: Long = 5L,
+        tenantIdVerified: Boolean = false,
+        landlordIdVerified: Boolean = false
     ): Result<String> {
         val leaseRef = db.collection("leases").document()
         return PerformanceMonitor.traceResultOperation(
@@ -1096,7 +1108,8 @@ class PropertyRepository(
                     return@traceResultOperation Result.failure(IllegalStateException("Unit ${unit.unitNumber} already has an active lease."))
                 }
 
-                val lease = Lease(
+                val baseLease = Lease(
+                    id = leaseRef.id,
                     orgId = unit.orgId,
                     propertyId = unit.propertyId,
                     propertyName = unit.propertyName,
@@ -1129,7 +1142,12 @@ class PropertyRepository(
                     noticePeriodDays = noticePeriodDays.coerceIn(1L, 90L),
                     autoBillingEnabled = autoBillingEnabled,
                     billingLeadDays = billingLeadDays.coerceIn(0L, 15L),
-                    moveOutNoticeStatus = MoveOutNoticeStatus.NONE.name
+                    moveOutNoticeStatus = MoveOutNoticeStatus.NONE.name,
+                    tenantIdVerified = tenantIdVerified,
+                    landlordIdVerified = landlordIdVerified
+                )
+                val lease = baseLease.copy(
+                    trustSealDigest = TrustSealGenerator.computeLeaseSeal(baseLease)
                 )
                 leaseRef.set(lease.toCreateMap()).await()
 
@@ -1196,11 +1214,19 @@ class PropertyRepository(
             if (newRentCents != lease.rentCents && lease.ownerUid != uid) {
                 return Result.failure(SecurityException("Only the property owner can change lease rent during renewal."))
             }
+            val effectiveRent = if (lease.ownerUid == uid) newRentCents else lease.rentCents
+            val sealDigest = TrustSealGenerator.computeLeaseSeal(
+                lease.copy(
+                    endDateEpochMs = newEndDateEpochMs,
+                    rentCents = effectiveRent
+                )
+            )
             val updates = mutableMapOf<String, Any>(
                 "endDateEpochMs" to newEndDateEpochMs,
                 "status" to LeaseStatus.ACTIVE.name,
                 "renewalOfferStatus" to RenewalOfferStatus.NONE.name,
                 "lastRenewalProcessedForEndMs" to lease.endDateEpochMs,
+                "trustSealDigest" to sealDigest,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (lease.ownerUid == uid) {
@@ -1398,12 +1424,23 @@ class PropertyRepository(
                     )
                     when (candidate.actionType) {
                         RenewalActionType.AUTO_RENEW -> {
+                            val effectiveRent = if (isOwner && candidate.projectedRentCents != lease.rentCents) {
+                                candidate.projectedRentCents
+                            } else {
+                                lease.rentCents
+                            }
                             updates["endDateEpochMs"] = candidate.projectedEndDateEpochMs
                             updates["status"] = LeaseStatus.ACTIVE.name
                             updates["renewalOfferStatus"] = RenewalOfferStatus.AUTO_RENEWED.name
                             if (isOwner && candidate.projectedRentCents != lease.rentCents) {
                                 updates["rentCents"] = candidate.projectedRentCents
                             }
+                            updates["trustSealDigest"] = TrustSealGenerator.computeLeaseSeal(
+                                lease.copy(
+                                    endDateEpochMs = candidate.projectedEndDateEpochMs,
+                                    rentCents = effectiveRent
+                                )
+                            )
                         }
                         RenewalActionType.SEND_OFFER -> {
                             updates["renewalOfferStatus"] = RenewalOfferStatus.PENDING.name
@@ -1526,6 +1563,12 @@ class PropertyRepository(
                     updates["rentCents"] = offeredRent
                     updates["endDateEpochMs"] = offeredEnd
                     updates["status"] = LeaseStatus.ACTIVE.name
+                    updates["trustSealDigest"] = TrustSealGenerator.computeLeaseSeal(
+                        lease.copy(
+                            rentCents = offeredRent,
+                            endDateEpochMs = offeredEnd
+                        )
+                    )
                 }
                 tx.update(leaseRef, updates)
                 offeredRent to offeredEnd

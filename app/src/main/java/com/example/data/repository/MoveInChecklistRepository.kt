@@ -16,6 +16,7 @@ import com.example.domain.model.MoveInConditionChecklist
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RoomInspectionItem
 import com.example.domain.model.UserRole
+import com.example.domain.security.TrustSealGenerator
 import com.example.ui.media.MaintenancePhotoProcessor
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -254,11 +255,18 @@ class MoveInChecklistRepository(
 
             if (submitForTenantSignOff && cleanLandlordSignature != null) {
                 val leaseRef = db.collection("leases").document(lease.id)
+                val sealDigest = TrustSealGenerator.computeLeaseSeal(
+                    lease.copy(
+                        landlordSignature = cleanLandlordSignature,
+                        signedChecklistId = docId
+                    )
+                )
                 batch.update(
                     leaseRef,
                     mapOf(
                         "landlordSignature" to cleanLandlordSignature.toMap(),
                         "signedChecklistId" to docId,
+                        "trustSealDigest" to sealDigest,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -380,14 +388,27 @@ class MoveInChecklistRepository(
 
             if (acknowledge && cleanTenantSignature != null && checklist.leaseId.isNotBlank()) {
                 val leaseRef = db.collection("leases").document(checklist.leaseId)
-                batch.update(
-                    leaseRef,
-                    mapOf(
-                        "tenantSignature" to cleanTenantSignature.toMap(),
-                        "signedChecklistId" to checklist.id,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val leaseSnap = leaseRef.get().await()
+                val currentLease = if (leaseSnap.exists()) {
+                    leaseSnap.toObject(Lease::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else {
+                    null
+                }
+                val leaseUpdates = mutableMapOf<String, Any>(
+                    "tenantSignature" to cleanTenantSignature.toMap(),
+                    "signedChecklistId" to checklist.id,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (currentLease != null) {
+                    leaseUpdates["trustSealDigest"] = TrustSealGenerator.computeLeaseSeal(
+                        currentLease.copy(
+                            id = checklist.leaseId,
+                            tenantSignature = cleanTenantSignature,
+                            signedChecklistId = checklist.id
+                        )
+                    )
+                }
+                batch.update(leaseRef, leaseUpdates)
             }
 
             batch.commit().await()

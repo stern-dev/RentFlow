@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -113,17 +115,29 @@ fun ChecklistOverviewTab(
     onOpenChecklist: (Lease) -> Unit,
     onOpenPdfPreview: (MoveInConditionChecklist, Lease) -> Unit
 ) {
-    when (overviewState) {
-        is UiState.Loading -> {
-            LoadingStateBox(stringResource(R.string.checklist_overview_loading))
+    val stage = when (overviewState) {
+        is UiState.Loading -> "loading"
+        is UiState.Error -> "error"
+        is UiState.Success -> "success"
+    }
+    Crossfade(
+        targetState = stage,
+        animationSpec = tween(durationMillis = 220),
+        label = "checklist_overview_crossfade",
+        modifier = Modifier.fillMaxSize()
+    ) { currentStage ->
+    when (currentStage) {
+        "loading" -> {
+            ChecklistOverviewSkeleton(testTag = "checklist_overview_skeleton")
         }
-        is UiState.Error -> {
+        "error" -> {
+            val errMsg = (overviewState as? UiState.Error)?.message ?: "Unable to load checklists"
             Box(Modifier.padding(16.dp)) {
-                ErrorBannerCard(overviewState.message)
+                ErrorBannerCard(errMsg)
             }
         }
-        is UiState.Success -> {
-            val summary = overviewState.data
+        else -> {
+            val summary = (overviewState as? UiState.Success)?.data ?: return@Crossfade
             val filteredItems = remember(
                 summary,
                 filterState.bucket,
@@ -233,6 +247,7 @@ fun ChecklistOverviewTab(
                 }
             }
         }
+    }
     }
 }
 

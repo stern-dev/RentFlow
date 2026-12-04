@@ -110,6 +110,7 @@ import com.example.domain.model.AnnotationColor
 import com.example.domain.model.AnnotationVisibility
 import com.example.domain.model.DigitalSignature
 import com.example.domain.model.DocumentAnnotation
+import com.example.domain.model.DocumentOcrSource
 import com.example.domain.model.DocumentType
 import com.example.domain.model.Invoice
 import com.example.domain.model.Lease
@@ -664,7 +665,11 @@ fun DocumentVaultDialog(
                 onDeleteDocument(activeVaultDoc)
                 activeVaultDocId = null
             },
-            onOpenAnnotationPreview = if (onCreateAnnotation != null) {
+            onOpenAnnotationPreview = if (
+                onCreateAnnotation != null &&
+                !activeVaultDoc.isAccountVault() &&
+                activeVaultDoc.orgId.isNotBlank()
+            ) {
                 {
                     activePreviewVaultDoc = activeVaultDoc
                     activePreviewDoc = TenantPreviewDocument.VaultDoc(activeVaultDoc)
@@ -819,6 +824,26 @@ private fun DocumentVaultFilterChipsRow(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag(VaultSourceFilter.SCANNED_UPLOADS.testTag)
+            )
+        }
+        item(key = VaultSourceFilter.ACCOUNT_VAULT.name) {
+            FilterChip(
+                selected = filterState.sourceFilter == VaultSourceFilter.ACCOUNT_VAULT,
+                onClick = { onSelectSourceFilter(VaultSourceFilter.ACCOUNT_VAULT) },
+                label = { Text(stringResource(R.string.doc_vault_filter_source_account)) },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(VaultSourceFilter.ACCOUNT_VAULT.testTag)
+            )
+        }
+        item(key = VaultSourceFilter.UNIT_VAULT.name) {
+            FilterChip(
+                selected = filterState.sourceFilter == VaultSourceFilter.UNIT_VAULT,
+                onClick = { onSelectSourceFilter(VaultSourceFilter.UNIT_VAULT) },
+                label = { Text(stringResource(R.string.doc_vault_filter_source_unit)) },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(VaultSourceFilter.UNIT_VAULT.testTag)
             )
         }
         if (filterState.hasActiveFilters) {
@@ -980,8 +1005,12 @@ fun ScannedDocumentCard(
 
                 Text(
                     text = buildString {
-                        append("${document.propertyName} • Unit ${document.unitNumber}")
-                        if (!document.tenantName.isNullOrBlank()) append(" • ${document.tenantName}")
+                        if (document.isAccountVault() || document.propertyName.isBlank()) {
+                            append(stringResource(R.string.doc_vault_account_storage_label))
+                        } else {
+                            append("${document.propertyName} • Unit ${document.unitNumber}")
+                            if (!document.tenantName.isNullOrBlank()) append(" • ${document.tenantName}")
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -994,14 +1023,19 @@ fun ScannedDocumentCard(
                         StatusPill(document.typeEnum().toVaultTab().singularLabel, PillTone.INFO)
                     }
                     StatusPill(document.typeEnum().label, typeTone)
+                    if (document.isAccountVault()) {
+                        StatusPill("Account Vault", PillTone.INFO)
+                    }
                     if (!document.extractedReference.isNullOrBlank()) {
                         StatusPill("Ref ${document.extractedReference}", PillTone.INFO)
                     }
                     if (document.extractedAmountCents != null && document.extractedAmountCents > 0L) {
                         StatusPill(CurrencyUtils.formatKes(document.extractedAmountCents), PillTone.SUCCESS)
                     }
-                    if (document.aiExtracted) {
-                        StatusPill("AI", PillTone.INFO)
+                    when (document.ocrSourceEnum()) {
+                        DocumentOcrSource.ML_KIT -> StatusPill("ML Kit OCR", PillTone.INFO)
+                        DocumentOcrSource.GEMINI_AI -> StatusPill("AI", PillTone.INFO)
+                        DocumentOcrSource.NONE -> if (document.aiExtracted) StatusPill("AI", PillTone.INFO)
                     }
                 }
 
@@ -1011,13 +1045,21 @@ fun ScannedDocumentCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (document.tenantVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                        imageVector = if (document.isAccountVault() || !document.tenantVisible) {
+                            Icons.Filled.VisibilityOff
+                        } else {
+                            Icons.Filled.Visibility
+                        },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "${if (document.tenantVisible) "Tenant visible" else "Landlord only"} • ${CurrencyUtils.formatDate(uploadedEpoch)}",
+                        text = if (document.isAccountVault()) {
+                            "Private to your account • ${CurrencyUtils.formatDate(uploadedEpoch)}"
+                        } else {
+                            "${if (document.tenantVisible) "Tenant visible" else "Landlord only"} • ${CurrencyUtils.formatDate(uploadedEpoch)}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1072,7 +1114,14 @@ fun ScannedDocumentViewerDialog(
                             Column {
                                 Text(document.title.ifBlank { document.typeEnum().label }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    text = "${document.propertyName} • Unit ${document.unitNumber} • Page ${safeIdx + 1}/${document.pageImageRefs.size.coerceAtLeast(1)}",
+                                    text = buildString {
+                                        if (document.isAccountVault() || document.propertyName.isBlank()) {
+                                            append(stringResource(R.string.doc_vault_account_storage_label))
+                                        } else {
+                                            append("${document.propertyName} • Unit ${document.unitNumber}")
+                                        }
+                                        append(" • Page ${safeIdx + 1}/${document.pageImageRefs.size.coerceAtLeast(1)}")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.secondary,
                                     maxLines = 1,
@@ -1230,8 +1279,13 @@ fun ScannedDocumentViewerDialog(
                                 if (!document.extractedDateText.isNullOrBlank()) {
                                     StatusPill(document.extractedDateText, PillTone.NEUTRAL)
                                 }
-                                if (document.aiExtracted) {
-                                    StatusPill("AI Extracted", PillTone.INFO)
+                                when (document.ocrSourceEnum()) {
+                                    DocumentOcrSource.ML_KIT -> StatusPill("ML Kit OCR", PillTone.INFO)
+                                    DocumentOcrSource.GEMINI_AI -> StatusPill("AI Extracted", PillTone.INFO)
+                                    DocumentOcrSource.NONE -> if (document.aiExtracted) StatusPill("AI Extracted", PillTone.INFO)
+                                }
+                                if (document.isAccountVault()) {
+                                    StatusPill("Account Vault", PillTone.INFO)
                                 }
                             }
                             if (!document.extractedSummary.isNullOrBlank()) {
@@ -1248,7 +1302,7 @@ fun ScannedDocumentViewerDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (canToggleTenantVisibility) {
+                            if (canToggleTenantVisibility && !document.isAccountVault()) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,

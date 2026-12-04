@@ -127,6 +127,7 @@ class PaymentReceiptRepository(
                 receipt.paymentId?.let { updates["paymentId"] = it }
                 receipt.paymentReferenceCode?.let { updates["paymentReferenceCode"] = it }
                 receipt.paymentMethod?.let { updates["paymentMethod"] = it }
+                receipt.trustSealDigest?.takeIf { it.isNotBlank() }?.let { updates["trustSealDigest"] = it }
                 docRef.update(updates).await()
             }
 

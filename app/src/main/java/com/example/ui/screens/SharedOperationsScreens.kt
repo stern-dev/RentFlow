@@ -1,8 +1,6 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.widget.Toast
@@ -25,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -42,8 +41,10 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
@@ -86,6 +87,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,11 +114,15 @@ import com.example.domain.finance.CurrencyUtils
 import com.example.domain.model.Announcement
 import com.example.domain.model.InviteStatus
 import com.example.domain.model.IssueStatus
+import com.example.domain.model.KycStatus
+import com.example.domain.model.KycSubmission
+import com.example.domain.model.KycSubmissionType
 import com.example.domain.model.Lease
 import com.example.domain.model.LeaseStatus
 import com.example.domain.model.MaintenanceRequest
 import com.example.domain.model.MaintenanceStatus
 import com.example.domain.model.MpesaReceipt
+import com.example.domain.model.MpesaReceiptStatus
 import com.example.domain.model.Organization
 import com.example.domain.model.Property
 import com.example.domain.model.ReportedIssue
@@ -125,12 +131,20 @@ import com.example.domain.model.SavedPaymentMethod
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.domain.security.PermissionPolicy
+import com.example.ui.components.AdminKycReviewCard
+import com.example.ui.components.ChatMessagesSkeleton
 import com.example.ui.components.CriticalActionConfirmationDialog
+import com.example.ui.components.DashboardCardListSkeleton
+import com.example.ui.components.DashboardSkeletonVariant
 import com.example.ui.components.EmptyStateArt
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
-import com.example.ui.components.LoadingStateBox
+import com.example.ui.components.IdentityKycScannerDialog
+import com.example.ui.components.KycRejectReasonDialog
+import com.example.ui.components.LandlordOwnershipKycCard
+import com.example.ui.components.LandlordOwnershipKycDialog
 import com.example.ui.components.PillTone
+import com.example.ui.components.ProfileCompletenessKycCard
 import com.example.ui.components.RentFlowFrostedTabRow
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SensitiveScreenScopeEffect
@@ -250,7 +264,13 @@ fun LandlordOperationsScreen(
                     }
                 }
                 when (val st = maintState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading maintenance queue...") }
+                    is UiState.Loading -> item(key = "landlord_maintenance_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.OPERATIONS_CARD,
+                            testTag = "landlord_maintenance_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> {
                         item {
@@ -340,7 +360,13 @@ fun LandlordOperationsScreen(
                     }
                 }
                 when (val st = annState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading announcements...") }
+                    is UiState.Loading -> item(key = "landlord_announcements_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.ANNOUNCEMENT_CARD,
+                            testTag = "landlord_announcements_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> {
                         if (st.data.isEmpty()) {
@@ -500,9 +526,13 @@ fun StaffMaintenanceQueueScreen(
             )
         }
         when (val st = queueState) {
-            is UiState.Loading -> item {
+            is UiState.Loading -> item(key = "staff_maintenance_skeleton") {
                 Box(modifier = Modifier.staggeredDashboardEntrance(index = 1, enabled = playEntrance)) {
-                    LoadingStateBox("Loading assigned jobs...")
+                    DashboardCardListSkeleton(
+                        count = 3,
+                        variant = DashboardSkeletonVariant.OPERATIONS_CARD,
+                        testTag = "staff_maintenance_skeleton"
+                    )
                 }
             }
             is UiState.Error -> item {
@@ -834,7 +864,9 @@ fun ConversationsScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
                 when (val st = messagesState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading messages...") }
+                    is UiState.Loading -> item(key = "chat_messages_skeleton") {
+                        ChatMessagesSkeleton(testTag = "chat_messages_skeleton")
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> {
                         items(st.data, key = { it.id }) { msg ->
@@ -916,7 +948,13 @@ fun ConversationsScreen(
             ) {
                 item { SectionHeader("Messages & Threads") }
                 when (val st = convsState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading conversations...") }
+                    is UiState.Loading -> item(key = "conversations_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.CONVERSATION_CARD,
+                            testTag = "conversations_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> {
                         if (st.data.isEmpty()) {
@@ -1176,7 +1214,13 @@ fun NotificationsScreen(opsViewModel: OperationsViewModel) {
         item { SectionHeader("Notifications") }
         item { PushNotificationPermissionCard() }
         when (val st = state) {
-            is UiState.Loading -> item { LoadingStateBox("Loading notifications...") }
+            is UiState.Loading -> item(key = "notifications_skeleton") {
+                DashboardCardListSkeleton(
+                    count = 3,
+                    variant = DashboardSkeletonVariant.NOTIFICATION_CARD,
+                    testTag = "notifications_skeleton"
+                )
+            }
             is UiState.Error -> item { ErrorBannerCard(st.message) }
             is UiState.Success -> {
                 if (st.data.isEmpty()) {
@@ -1264,12 +1308,21 @@ fun ProfileSettingsScreen(
     exportOrganizations: List<Organization> = emptyList(),
     exportPaymentMethods: List<SavedPaymentMethod> = emptyList(),
     exportMpesaReceipts: List<MpesaReceipt> = emptyList(),
-    exportLeases: List<Lease> = emptyList()
+    exportLeases: List<Lease> = emptyList(),
+    accountVaultDocCount: Int = 0,
+    onOpenAccountVault: (() -> Unit)? = null,
+    onOpenAccountScanner: (() -> Unit)? = null
 ) {
     SensitiveScreenScopeEffect()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val busy by authViewModel.busy.collectAsStateWithLifecycle()
+    val profileCompleteness by authViewModel.profileCompleteness.collectAsStateWithLifecycle()
+    val myKycSubmissionsState by authViewModel.myKycSubmissions.collectAsStateWithLifecycle()
+    val myKycSubmissions = (myKycSubmissionsState as? UiState.Success)?.data ?: emptyList()
+    val latestIdentityKyc = remember(myKycSubmissions) {
+        myKycSubmissions.firstOrNull { it.submissionTypeEnum() == KycSubmissionType.IDENTITY_KYC }
+    }
 
     var fullName by remember(currentUser.fullName) { mutableStateOf(currentUser.fullName) }
     var phone by remember(currentUser.phoneNumber) { mutableStateOf(currentUser.phoneNumber ?: "+254") }
@@ -1284,6 +1337,8 @@ fun ProfileSettingsScreen(
     var showReportIssueDialog by remember { mutableStateOf(false) }
     var showPrivacySummaryDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var showIdentityKycDialog by remember { mutableStateOf(false) }
+    var orgForOwnershipKycDialog by remember { mutableStateOf<Organization?>(null) }
     var cacheRefreshNonce by remember { mutableIntStateOf(0) }
     var isExportingData by remember { mutableStateOf(false) }
 
@@ -1331,123 +1386,193 @@ fun ProfileSettingsScreen(
     val availableRoles = remember(currentUser.roles, authViewModel.isBootstrappedAdmin) {
         PermissionPolicy.assignableRolesForProfile(currentUser, authViewModel.isBootstrappedAdmin)
     }
+    val ownedOrgsForKyc = remember(exportOrganizations, currentUser.userId) {
+        exportOrganizations.filter { it.ownerUid == currentUser.userId && !it.suspended }
+    }
     val pendingInvites = remember(incomingInvites) {
         incomingInvites.filter { it.statusEnum() == InviteStatus.PENDING }
+    }
+    val activeLeasesCount = remember(exportLeases) {
+        exportLeases.count { it.statusEnum() == LeaseStatus.ACTIVE }
     }
     val hasActiveLandlordLeases = remember(exportLeases, currentUser.userId) {
         exportLeases.any { it.ownerUid == currentUser.userId && it.statusEnum() == LeaseStatus.ACTIVE }
     }
+    val stagedMpesaCount = remember(exportMpesaReceipts) {
+        exportMpesaReceipts.count { it.statusEnum() == MpesaReceiptStatus.STAGED }
+    }
+    val enabledAlertsCount = remember(notifyRent, notifyMaint, notifyAnn) {
+        listOf(notifyRent, notifyMaint, notifyAnn).count { it }
+    }
+    var selectedSectionName by rememberSaveable(currentUser.userId) { mutableStateOf(AccountSection.ALL.name) }
+    val selectedSection = remember(selectedSectionName) {
+        AccountSection.entries.firstOrNull { it.name == selectedSectionName } ?: AccountSection.ALL
+    }
+    val setSection: (AccountSection) -> Unit = { section -> selectedSectionName = section.name }
+
+    val showWorkspace = selectedSection == AccountSection.ALL || selectedSection == AccountSection.WORKSPACE
+    val showFinance = selectedSection == AccountSection.ALL || selectedSection == AccountSection.FINANCE
+    val showProfile = selectedSection == AccountSection.ALL || selectedSection == AccountSection.PROFILE
+    val showSecurity = selectedSection == AccountSection.ALL || selectedSection == AccountSection.SECURITY
+    val isSingleGroupFocus = selectedSection != AccountSection.ALL
+
+    val workspaceBadgeCount = pendingInvites.size
+    val financeBadgeCount = accountVaultDocCount + savedMethodsCount
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxSize()
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("profile_settings_list")
     ) {
-        item {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
-                border = BorderStroke(1.dp, translucentCardBorder()),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(currentUser.fullName, style = MaterialTheme.typography.titleLarge)
-                    Text(currentUser.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Your RentFlow User ID (Share with Landlord)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(currentUser.userId, style = MaterialTheme.typography.bodySmall)
-                        }
-                        IconButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("RentFlow UID", currentUser.userId))
-                                Toast.makeText(context, "User ID copied", Toast.LENGTH_SHORT).show()
-                            }
-                        ) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = "Copy User ID")
-                        }
-                    }
-                }
-            }
+        item(key = "account_identity_hero") {
+            AccountIdentitySnapshotCard(
+                currentUser = currentUser,
+                vaultDocCount = accountVaultDocCount,
+                paymentChannelsCount = savedMethodsCount,
+                activeLeasesCount = activeLeasesCount,
+                totalLeasesCount = exportLeases.size,
+                rolesCount = availableRoles.size,
+                pendingInvitesCount = pendingInvites.size,
+                onTapVaultTile = {
+                    if (onOpenAccountVault != null) onOpenAccountVault()
+                    else setSection(AccountSection.FINANCE)
+                },
+                onTapChannelsTile = {
+                    if (onOpenPaymentMethods != null) onOpenPaymentMethods()
+                    else setSection(AccountSection.FINANCE)
+                },
+                onTapLeasesTile = { setSection(AccountSection.WORKSPACE) },
+                onTapRolesTile = { setSection(AccountSection.WORKSPACE) },
+                modifier = Modifier.widthIn(max = 680.dp)
+            )
         }
 
-        item {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
-                border = BorderStroke(1.dp, translucentCardBorder()),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Active Role Workspace", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Roles are locked after signup. You can switch between granted roles below; additional roles require an organization invite or Administrator grant.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        availableRoles.forEach { role ->
-                            FilterChip(
-                                selected = currentUser.activeRoleEnum() == role,
-                                onClick = { authViewModel.switchRole(role, currentUser.roles, currentUser.fullName) },
-                                label = { Text(role.label) },
-                                modifier = Modifier.testTag("profile_role_chip_${role.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-            }
+        item(key = "account_section_navigator") {
+            AccountSectionFilterBar(
+                selectedSection = selectedSection,
+                workspaceBadgeCount = workspaceBadgeCount,
+                financeBadgeCount = financeBadgeCount,
+                onSelectSection = setSection,
+                modifier = Modifier.widthIn(max = 680.dp)
+            )
         }
 
-        if (pendingInvites.isNotEmpty()) {
-            item {
+        if (showWorkspace) {
+            item(key = "header_workspace") {
+                AccountGroupHeader(
+                    title = "Workspace",
+                    subtitle = "Roles, invitations, and display appearance",
+                    countBadge = if (pendingInvites.isNotEmpty()) {
+                        "${pendingInvites.size} Pending"
+                    } else {
+                        formatCompactCountLabel(availableRoles.size, "Role")
+                    },
+                    badgeTone = if (pendingInvites.isNotEmpty()) PillTone.WARNING else PillTone.INFO,
+                    showViewAllAction = isSingleGroupFocus,
+                    onViewAll = { setSection(AccountSection.ALL) },
+                    modifier = Modifier.widthIn(max = 680.dp)
+                )
+            }
+
+            item(key = "workspace_roles_card") {
                 Card(
                     shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 680.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Pending Role Invitations (${pendingInvites.size})", style = MaterialTheme.typography.titleMedium)
-                        pendingInvites.forEach { invite ->
-                            Surface(
-                                shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Active Role Workspace", style = MaterialTheme.typography.titleMedium)
+                            StatusPill(
+                                label = formatCompactCountLabel(availableRoles.size, "Role"),
+                                tone = PillTone.INFO
+                            )
+                        }
+                        Text(
+                            "Switch between your granted roles below. Additional roles come from organization invitations or an Administrator grant.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            availableRoles.forEach { role ->
+                                FilterChip(
+                                    selected = currentUser.activeRoleEnum() == role,
+                                    onClick = { authViewModel.switchRole(role, currentUser.roles, currentUser.fullName) },
+                                    label = { Text(role.label) },
+                                    modifier = Modifier.testTag("profile_role_chip_${role.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (pendingInvites.isNotEmpty()) {
+                item(key = "workspace_invites_card") {
+                    Card(
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 680.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("${invite.orgName} • ${invite.roleEnum().label}", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "Invited by ${invite.inviterName}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = { onAcceptInvite(invite) },
-                                            enabled = !busy,
-                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .testTag("accept_invite_${invite.id}")
-                                        ) { Text("Accept") }
-                                        OutlinedButton(
-                                            onClick = { onDeclineInvite(invite) },
-                                            enabled = !busy,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .testTag("decline_invite_${invite.id}")
-                                        ) { Text("Decline") }
+                                Text("Pending Role Invitations", style = MaterialTheme.typography.titleMedium)
+                                StatusPill(
+                                    label = "${pendingInvites.size} Pending",
+                                    tone = PillTone.WARNING
+                                )
+                            }
+                            pendingInvites.forEach { invite ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("${invite.orgName} • ${invite.roleEnum().label}", style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "Invited by ${invite.inviterName}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { onAcceptInvite(invite) },
+                                                enabled = !busy,
+                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("accept_invite_${invite.id}")
+                                            ) { Text("Accept") }
+                                            OutlinedButton(
+                                                onClick = { onDeclineInvite(invite) },
+                                                enabled = !busy,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("decline_invite_${invite.id}")
+                                            ) { Text("Decline") }
+                                        }
                                     }
                                 }
                             }
@@ -1455,264 +1580,471 @@ fun ProfileSettingsScreen(
                     }
                 }
             }
-        }
 
-        item {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
-                border = BorderStroke(1.dp, translucentCardBorder()),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Appearance", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = currentTheme == mode,
-                                onClick = { onThemeChange(mode) },
-                                label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            AppSecurityPrivacyCard(
-                securityPrefs = securityPrefs,
-                biometricAvailability = biometricAvailability,
-                onToggleBiometricLock = onToggleBiometricLock,
-                onToggleScreenPrivacy = onToggleScreenPrivacy,
-                onSessionTimeoutChange = onSessionTimeoutChange
-            )
-        }
-
-        if (onOpenPaymentMethods != null) {
-            item {
+            item(key = "workspace_appearance_card") {
                 Card(
                     shape = MaterialTheme.shapes.medium,
                     colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
                     border = BorderStroke(1.dp, translucentCardBorder()),
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 680.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                            StatusPill(
+                                label = currentTheme.name.lowercase().replaceFirstChar { it.uppercase() },
+                                tone = PillTone.NEUTRAL
+                            )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = currentTheme == mode,
+                                    onClick = { onThemeChange(mode) },
+                                    label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showFinance) {
+            val hasLandlordKycCard = UserRole.LANDLORD in availableRoles && ownedOrgsForKyc.isNotEmpty()
+            val hasFinanceItems = hasLandlordKycCard ||
+                onOpenAccountVault != null ||
+                onOpenAccountScanner != null ||
+                onOpenPaymentMethods != null ||
+                onToggleMpesaAutoCapture != null
+
+            if (hasFinanceItems) {
+                item(key = "header_finance") {
+                    AccountGroupHeader(
+                        title = "Finance & Vault",
+                        subtitle = "Digitized records, payment channels, and M-Pesa automation",
+                        countBadge = formatCompactCountLabel(financeBadgeCount, "Item"),
+                        badgeTone = if (financeBadgeCount > 0) PillTone.SUCCESS else PillTone.NEUTRAL,
+                        showViewAllAction = isSingleGroupFocus,
+                        onViewAll = { setSection(AccountSection.ALL) },
+                        modifier = Modifier.widthIn(max = 680.dp)
+                    )
+                }
+            }
+
+            if (onOpenAccountVault != null || onOpenAccountScanner != null) {
+                item(key = "finance_account_vault_card") {
+                    Card(
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                        border = BorderStroke(1.dp, translucentCardBorder()),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp)
+                            .widthIn(max = 680.dp)
+                            .testTag("profile_account_vault_card")
                     ) {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
                         ) {
-                            Text("Kenya M-Pesa & Payment Methods", style = MaterialTheme.typography.titleMedium)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Account Document Vault", style = MaterialTheme.typography.titleMedium)
+                                StatusPill(
+                                    label = if (accountVaultDocCount == 0) {
+                                        "Empty"
+                                    } else {
+                                        formatCompactCountLabel(accountVaultDocCount, "Doc")
+                                    },
+                                    tone = if (accountVaultDocCount > 0) PillTone.INFO else PillTone.NEUTRAL
+                                )
+                            }
                             Text(
-                                text = if (savedMethodsCount == 0) {
-                                    "Add & validate Paybill, Till, STK Phone, Bank, or Cash methods"
-                                } else {
-                                    "$savedMethodsCount saved payment channel(s)"
-                                },
+                                text = "Digitize lease agreements and receipts with ML Kit directly to your personal cloud vault.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                        OutlinedButton(
-                            onClick = onOpenPaymentMethods,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("profile_payment_methods_button")
-                        ) {
-                            Icon(Icons.Filled.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Manage")
-                        }
-                    }
-                }
-            }
-        }
-
-        if (onToggleMpesaAutoCapture != null) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MpesaAutoCaptureSettingsCard(
-                        autoCaptureEnabled = mpesaAutoCaptureEnabled,
-                        listenerEnabled = mpesaListenerEnabled,
-                        onToggleAutoCapture = onToggleMpesaAutoCapture,
-                        onOpenNotificationSettings = onOpenMpesaListenerSettings
-                    )
-                    if (onOpenMpesaReconcile != null) {
-                        OutlinedButton(
-                            onClick = onOpenMpesaReconcile,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("profile_mpesa_reconcile_button")
-                        ) {
-                            Text("Open M-Pesa SMS Auto-Verify Queue")
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            PushNotificationPermissionCard(
-                maintenanceAlertsEnabled = notifyMaint,
-                rentAlertsEnabled = notifyRent,
-                rentReminderScheduleSummary = rentReminderScheduleSummary
-            )
-        }
-
-        item {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
-                border = BorderStroke(1.dp, translucentCardBorder()),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Personal & Emergency Info", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Kenyan Phone (+254...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(
-                        value = idNumber,
-                        onValueChange = { idNumber = it },
-                        label = { Text("National ID / Passport (Optional)") },
-                        singleLine = true,
-                        visualTransformation = if (showIdNumber) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { showIdNumber = !showIdNumber },
-                                modifier = Modifier.size(48.dp).testTag("toggle_id_visibility")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(
-                                    imageVector = if (showIdNumber) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = stringResource(
-                                        if (showIdNumber) R.string.privacy_id_hide_desc else R.string.privacy_id_reveal_desc
-                                    )
+                                if (onOpenAccountVault != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenAccountVault,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_open_account_vault_button")
+                                    ) {
+                                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Open Vault")
+                                    }
+                                }
+                                if (onOpenAccountScanner != null) {
+                                    Button(
+                                        onClick = onOpenAccountScanner,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_scan_doc_button")
+                                    ) {
+                                        Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Scan Doc")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (onOpenPaymentMethods != null) {
+                item(key = "finance_payment_methods_card") {
+                    Card(
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                        border = BorderStroke(1.dp, translucentCardBorder()),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 680.dp)
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Kenya M-Pesa & Payment Methods", style = MaterialTheme.typography.titleMedium)
+                                StatusPill(
+                                    label = if (savedMethodsCount == 0) {
+                                        "None Saved"
+                                    } else {
+                                        formatCompactCountLabel(savedMethodsCount, "Channel")
+                                    },
+                                    tone = if (savedMethodsCount > 0) PillTone.SUCCESS else PillTone.NEUTRAL
                                 )
                             }
-                        },
-                        supportingText = if (idNumber.isNotBlank() && !showIdNumber) {
-                            { Text("Masked on screen: ${PrivacyRedaction.maskIdNumber(idNumber)}") }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("profile_id_number_input")
-                    )
-                    OutlinedTextField(value = emergencyName, onValueChange = { emergencyName = it }, label = { Text("Emergency Contact Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = emergencyPhone, onValueChange = { emergencyPhone = it }, label = { Text("Emergency Contact Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Rent Due & Payment Alerts", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Automated alerts 3 days before rent is due, on due day, and when overdue",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Add & validate Paybill, Till, STK Phone, Bank, or Cash channels",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                )
+                                OutlinedButton(
+                                    onClick = onOpenPaymentMethods,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_payment_methods_button")
+                                ) {
+                                    Icon(Icons.Filled.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Manage")
+                                }
+                            }
                         }
-                        Switch(
-                            checked = notifyRent,
-                            onCheckedChange = { notifyRent = it },
-                            modifier = Modifier.testTag("switch_notify_rent_due")
-                        )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Maintenance Push Updates", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Real-time FCM alerts for new requests and repair status changes",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = notifyMaint,
-                            onCheckedChange = { notifyMaint = it },
-                            modifier = Modifier.testTag("switch_notify_maintenance")
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Property Announcements", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = notifyAnn, onCheckedChange = { notifyAnn = it })
-                    }
+                }
+            }
 
-                    Button(
-                        onClick = {
-                            authViewModel.updateProfile(
-                                fullName = fullName,
-                                phoneNumber = if (phone == "+254") null else phone,
-                                idNumber = idNumber.ifBlank { null },
-                                emergencyContactName = emergencyName.ifBlank { null },
-                                emergencyContactPhone = emergencyPhone.ifBlank { null },
-                                notifyRentDue = notifyRent,
-                                notifyMaintenance = notifyMaint,
-                                notifyAnnouncements = notifyAnn
-                            )
-                        },
-                        enabled = !busy,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_profile_button")
+            if (onToggleMpesaAutoCapture != null) {
+                item(key = "finance_mpesa_autocapture") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 680.dp)
                     ) {
-                        Text("Save Profile Changes")
+                        MpesaAutoCaptureSettingsCard(
+                            autoCaptureEnabled = mpesaAutoCaptureEnabled,
+                            listenerEnabled = mpesaListenerEnabled,
+                            onToggleAutoCapture = onToggleMpesaAutoCapture,
+                            onOpenNotificationSettings = onOpenMpesaListenerSettings
+                        )
+                        if (onOpenMpesaReconcile != null) {
+                            OutlinedButton(
+                                onClick = onOpenMpesaReconcile,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("profile_mpesa_reconcile_button")
+                            ) {
+                                Text(
+                                    if (stagedMpesaCount > 0) {
+                                        "Open M-Pesa SMS Auto-Verify Queue ($stagedMpesaCount Staged)"
+                                    } else {
+                                        "Open M-Pesa SMS Auto-Verify Queue"
+                                    }
+                                )
+                            }
+                        }
                     }
+                }
+            }
+
+            if (UserRole.LANDLORD in availableRoles && ownedOrgsForKyc.isNotEmpty()) {
+                item(key = "finance_landlord_ownership_kyc") {
+                    LandlordOwnershipKycCard(
+                        organizations = ownedOrgsForKyc,
+                        submissions = myKycSubmissions,
+                        onLaunchOwnershipKyc = { org -> orgForOwnershipKycDialog = org },
+                        modifier = Modifier.widthIn(max = 680.dp)
+                    )
                 }
             }
         }
 
-        item {
-            DataPrivacyControlsCard(
-                reclaimableCacheBytes = reclaimableCacheBytes,
-                isExporting = isExportingData,
-                isBusy = busy,
-                onOpenPrivacySummary = { showPrivacySummaryDialog = true },
-                onClearCache = {
-                    val deletedCount = LocalCacheCleanupHelper.clearSensitiveLocalCaches(context)
-                    cacheRefreshNonce += 1
-                    val msg = if (deletedCount > 0) {
-                        "Cleared cached documents and exports."
-                    } else {
-                        "No cached previews or exports to clear."
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                },
-                onExportData = {
-                    isExportingData = true
-                    exportDataLauncher.launch(PersonalDataExporter.suggestedExportFileName())
-                },
-                onOpenDeleteAccount = { showDeleteAccountDialog = true }
-            )
-        }
+        if (showProfile) {
+            item(key = "header_profile") {
+                AccountGroupHeader(
+                    title = "Profile & Alerts",
+                    subtitle = "Contact details, emergency info, and notification delivery",
+                    countBadge = "$enabledAlertsCount/3 Alerts",
+                    badgeTone = if (enabledAlertsCount > 0) PillTone.INFO else PillTone.NEUTRAL,
+                    showViewAllAction = isSingleGroupFocus,
+                    onViewAll = { setSection(AccountSection.ALL) },
+                    modifier = Modifier.widthIn(max = 680.dp)
+                )
+            }
 
-        item {
-            OutlinedButton(
-                onClick = { showReportIssueDialog = true },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.Filled.ReportProblem, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Report Platform Issue to Admin")
+            item(key = "profile_completeness_kyc") {
+                ProfileCompletenessKycCard(
+                    profile = currentUser,
+                    completeness = profileCompleteness,
+                    latestIdentitySubmission = latestIdentityKyc,
+                    onLaunchKycScanner = { showIdentityKycDialog = true },
+                    modifier = Modifier.widthIn(max = 680.dp)
+                )
+            }
+
+            item(key = "profile_push_status") {
+                Box(modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp)) {
+                    PushNotificationPermissionCard(
+                        maintenanceAlertsEnabled = notifyMaint,
+                        rentAlertsEnabled = notifyRent,
+                        rentReminderScheduleSummary = rentReminderScheduleSummary
+                    )
+                }
+            }
+
+            item(key = "profile_personal_info_card") {
+                Card(
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = translucentCardSurfaceColor()),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 680.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Personal & Emergency Info", style = MaterialTheme.typography.titleMedium)
+                            StatusPill(
+                                label = "$enabledAlertsCount/3 On",
+                                tone = if (enabledAlertsCount > 0) PillTone.SUCCESS else PillTone.NEUTRAL
+                            )
+                        }
+                        OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Kenyan Phone (+254...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = idNumber,
+                            onValueChange = { idNumber = it },
+                            label = { Text("National ID / Passport (Required for Verification)") },
+                            singleLine = true,
+                            visualTransformation = if (showIdNumber) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { showIdNumber = !showIdNumber },
+                                    modifier = Modifier.size(48.dp).testTag("toggle_id_visibility")
+                                ) {
+                                    Icon(
+                                        imageVector = if (showIdNumber) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = stringResource(
+                                            if (showIdNumber) R.string.privacy_id_hide_desc else R.string.privacy_id_reveal_desc
+                                        )
+                                    )
+                                }
+                            },
+                            supportingText = if (idNumber.isNotBlank() && !showIdNumber) {
+                                { Text("Masked on screen: ${PrivacyRedaction.maskIdNumber(idNumber)}") }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("profile_id_number_input")
+                        )
+                        OutlinedTextField(value = emergencyName, onValueChange = { emergencyName = it }, label = { Text("Emergency Contact Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = emergencyPhone, onValueChange = { emergencyPhone = it }, label = { Text("Emergency Contact Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Rent Due & Payment Alerts", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Automated alerts 3 days before rent is due, on due day, and when overdue",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = notifyRent,
+                                onCheckedChange = { notifyRent = it },
+                                modifier = Modifier.testTag("switch_notify_rent_due")
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Maintenance Push Updates", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Real-time FCM alerts for new requests and repair status changes",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = notifyMaint,
+                                onCheckedChange = { notifyMaint = it },
+                                modifier = Modifier.testTag("switch_notify_maintenance")
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text("Property Announcements", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = notifyAnn, onCheckedChange = { notifyAnn = it })
+                        }
+
+                        Button(
+                            onClick = {
+                                authViewModel.updateProfile(
+                                    fullName = fullName,
+                                    phoneNumber = if (phone == "+254") null else phone,
+                                    idNumber = idNumber.ifBlank { null },
+                                    emergencyContactName = emergencyName.ifBlank { null },
+                                    emergencyContactPhone = emergencyPhone.ifBlank { null },
+                                    notifyRentDue = notifyRent,
+                                    notifyMaintenance = notifyMaint,
+                                    notifyAnnouncements = notifyAnn
+                                )
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_profile_button")
+                        ) {
+                            Text("Save Profile Changes")
+                        }
+                    }
+                }
+            }
+
+            item(key = "profile_report_issue") {
+                OutlinedButton(
+                    onClick = { showReportIssueDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 680.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("report_platform_issue_button")
+                ) {
+                    Icon(Icons.Filled.ReportProblem, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Report Platform Issue to Admin")
+                }
             }
         }
 
-        item {
-            OutlinedButton(
-                onClick = onSignOut,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sign_out_button")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Sign Out")
+        if (showSecurity) {
+            item(key = "header_security") {
+                AccountGroupHeader(
+                    title = "Security & Privacy",
+                    subtitle = "App lock, local cache cleanup, data export, and session",
+                    countBadge = LocalCacheCleanupHelper.formatByteSize(reclaimableCacheBytes),
+                    badgeTone = if (securityPrefs.biometricLockEnabled) PillTone.SUCCESS else PillTone.NEUTRAL,
+                    showViewAllAction = isSingleGroupFocus,
+                    onViewAll = { setSection(AccountSection.ALL) },
+                    modifier = Modifier.widthIn(max = 680.dp)
+                )
+            }
+
+            item(key = "security_privacy_section_card") {
+                Box(modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp)) {
+                    AppSecurityPrivacyCard(
+                        securityPrefs = securityPrefs,
+                        biometricAvailability = biometricAvailability,
+                        onToggleBiometricLock = onToggleBiometricLock,
+                        onToggleScreenPrivacy = onToggleScreenPrivacy,
+                        onSessionTimeoutChange = onSessionTimeoutChange
+                    )
+                }
+            }
+
+            item(key = "security_data_controls_card") {
+                Box(modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp)) {
+                    DataPrivacyControlsCard(
+                        reclaimableCacheBytes = reclaimableCacheBytes,
+                        isExporting = isExportingData,
+                        isBusy = busy,
+                        onOpenPrivacySummary = { showPrivacySummaryDialog = true },
+                        onClearCache = {
+                            val deletedCount = LocalCacheCleanupHelper.clearSensitiveLocalCaches(context)
+                            cacheRefreshNonce += 1
+                            val msg = if (deletedCount > 0) {
+                                "Cleared cached documents and exports."
+                            } else {
+                                "No cached previews or exports to clear."
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        },
+                        onExportData = {
+                            isExportingData = true
+                            exportDataLauncher.launch(PersonalDataExporter.suggestedExportFileName())
+                        },
+                        onOpenDeleteAccount = { showDeleteAccountDialog = true }
+                    )
+                }
+            }
+
+            item(key = "security_sign_out") {
+                OutlinedButton(
+                    onClick = onSignOut,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 680.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("sign_out_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sign Out")
+                }
             }
         }
     }
@@ -1778,6 +2110,61 @@ fun ProfileSettingsScreen(
                 }) { Text("Submit") }
             },
             dismissButton = { TextButton(onClick = { showReportIssueDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showIdentityKycDialog) {
+        IdentityKycScannerDialog(
+            currentUser = currentUser,
+            initialFullName = fullName,
+            initialPhone = phone,
+            initialIdNumber = idNumber,
+            initialEmergencyName = emergencyName,
+            initialEmergencyPhone = emergencyPhone,
+            isBusy = busy,
+            onDismiss = { showIdentityKycDialog = false },
+            onSubmitKyc = { submitName, submitPhone, submitEmergencyName, submitEmergencyPhone, submitId, pageRefs, ocrMatch, ocrRawText ->
+                authViewModel.submitIdentityKyc(
+                    profile = currentUser,
+                    fullName = submitName,
+                    phoneNumber = submitPhone,
+                    emergencyContactName = submitEmergencyName,
+                    emergencyContactPhone = submitEmergencyPhone,
+                    idNumber = submitId,
+                    pageImageRefs = pageRefs,
+                    ocrMatch = ocrMatch,
+                    ocrExtractedText = ocrRawText
+                ) {
+                    fullName = submitName
+                    phone = submitPhone
+                    idNumber = submitId
+                    emergencyName = submitEmergencyName
+                    emergencyPhone = submitEmergencyPhone
+                    showIdentityKycDialog = false
+                }
+            }
+        )
+    }
+
+    orgForOwnershipKycDialog?.let { targetOrg ->
+        LandlordOwnershipKycDialog(
+            initialOrg = targetOrg,
+            organizations = ownedOrgsForKyc,
+            isBusy = busy,
+            onDismiss = { orgForOwnershipKycDialog = null },
+            onSubmitOwnershipKyc = { org, category, mpesaPaybill, mpesaTill, pageRefs, ocrRawText ->
+                authViewModel.submitLandlordOwnershipKyc(
+                    profile = currentUser,
+                    org = org,
+                    proofCategory = category,
+                    mpesaPaybill = mpesaPaybill,
+                    mpesaTill = mpesaTill,
+                    pageImageRefs = pageRefs,
+                    ocrExtractedText = ocrRawText
+                ) {
+                    orgForOwnershipKycDialog = null
+                }
+            }
         )
     }
 }
@@ -2013,7 +2400,7 @@ fun PrivacySummaryDialog(
             ) {
                 PrivacySummaryItem(
                     title = "Profile & National ID",
-                    body = "Your name, phone, National ID/Passport (optional), and emergency contact are stored only under your verified account for lease verification. National IDs stay masked on screen unless you explicitly reveal them."
+                    body = "Your name, phone, National ID/Passport (required for KYC verification), and emergency contact are stored only under your verified account for lease verification. National IDs stay masked on screen unless you explicitly reveal them."
                 )
                 PrivacySummaryItem(
                     title = "M-Pesa Payment Verification",
@@ -2205,11 +2592,16 @@ fun AdminPortalScreen(
     val orgsState by adminViewModel.organizations.collectAsStateWithLifecycle()
     val issuesState by adminViewModel.reportedIssues.collectAsStateWithLifecycle()
     val logsState by adminViewModel.auditLogs.collectAsStateWithLifecycle()
+    val kycState by adminViewModel.kycSubmissions.collectAsStateWithLifecycle()
+    val pendingKycCount = remember(kycState) {
+        val list = (kycState as? UiState.Success)?.data ?: emptyList()
+        list.count { it.statusEnum() == KycStatus.PENDING_ADMIN_REVIEW }
+    }
 
-    var selectedTab by remember(initialSection) { mutableIntStateOf(initialSection.coerceIn(0, 3)) }
+    var selectedTab by remember(initialSection) { mutableIntStateOf(initialSection.coerceIn(0, 4)) }
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            selectedTab = requestedTab.coerceIn(0, 3)
+            selectedTab = requestedTab.coerceIn(0, 4)
             onConsumeRequestedTab()
         }
     }
@@ -2218,6 +2610,7 @@ fun AdminPortalScreen(
     var pendingRoleGrant by remember { mutableStateOf<Pair<UserProfile, List<UserRole>>?>(null) }
     var userToToggleSuspension by remember { mutableStateOf<UserProfile?>(null) }
     var orgToToggleSuspension by remember { mutableStateOf<com.example.domain.model.Organization?>(null) }
+    var kycSubmissionToReject by remember { mutableStateOf<KycSubmission?>(null) }
 
     if (!adminViewModel.isAdmin) {
         Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
@@ -2237,12 +2630,23 @@ fun AdminPortalScreen(
             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Orgs") })
             Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Issues") })
             Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Audit") })
+            Tab(
+                selected = selectedTab == 4,
+                onClick = { selectedTab = 4 },
+                text = { Text(stringResource(R.string.admin_kyc_tab_title, pendingKycCount), maxLines = 1) }
+            )
         }
 
         when (selectedTab) {
             0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
                 when (val st = usersState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading users...") }
+                    is UiState.Loading -> item(key = "admin_users_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.ADMIN_USER_CARD,
+                            testTag = "admin_users_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> itemsIndexed(st.data, key = { _, user -> user.userId }) { idx, user ->
                         Card(
@@ -2296,7 +2700,13 @@ fun AdminPortalScreen(
 
             1 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
                 when (val st = orgsState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading organizations...") }
+                    is UiState.Loading -> item(key = "admin_orgs_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.ADMIN_ORG_CARD,
+                            testTag = "admin_orgs_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> itemsIndexed(st.data, key = { _, org -> org.id }) { idx, org ->
                         Card(
@@ -2366,7 +2776,13 @@ fun AdminPortalScreen(
 
             2 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
                 when (val st = issuesState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading reported issues...") }
+                    is UiState.Loading -> item(key = "admin_issues_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.OPERATIONS_CARD,
+                            testTag = "admin_issues_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> {
                         if (st.data.isEmpty()) {
@@ -2413,7 +2829,13 @@ fun AdminPortalScreen(
 
             3 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 when (val st = logsState) {
-                    is UiState.Loading -> item { LoadingStateBox("Loading audit trail...") }
+                    is UiState.Loading -> item(key = "admin_audit_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 4,
+                            variant = DashboardSkeletonVariant.AUDIT_LOG_CARD,
+                            testTag = "admin_audit_skeleton"
+                        )
+                    }
                     is UiState.Error -> item { ErrorBannerCard(st.message) }
                     is UiState.Success -> itemsIndexed(st.data, key = { _, log -> log.id }) { idx, log ->
                         Card(
@@ -2428,6 +2850,46 @@ fun AdminPortalScreen(
                                 Text("${log.action} • ${log.entityType}", style = MaterialTheme.typography.titleSmall)
                                 Text(log.details, style = MaterialTheme.typography.bodySmall)
                                 Text("Actor: ${log.actorName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            4 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
+                when (val st = kycState) {
+                    is UiState.Loading -> item(key = "admin_kyc_skeleton") {
+                        DashboardCardListSkeleton(
+                            count = 3,
+                            variant = DashboardSkeletonVariant.OPERATIONS_CARD,
+                            testTag = "admin_kyc_skeleton"
+                        )
+                    }
+                    is UiState.Error -> item { ErrorBannerCard(st.message) }
+                    is UiState.Success -> {
+                        if (st.data.isEmpty()) {
+                            item {
+                                EmptyStateCard(
+                                    title = stringResource(R.string.admin_kyc_empty_title),
+                                    message = stringResource(R.string.admin_kyc_empty_message)
+                                )
+                            }
+                        } else {
+                            itemsIndexed(st.data, key = { _, sub -> sub.id }) { idx, submission ->
+                                AdminKycReviewCard(
+                                    submission = submission,
+                                    isBusy = false,
+                                    onApprove = {
+                                        adminViewModel.reviewKycSubmission(
+                                            submission = submission,
+                                            approve = true,
+                                            reviewNote = "Approved by Administrator ($actorName)",
+                                            actorName = actorName
+                                        )
+                                    },
+                                    onRequestReject = { kycSubmissionToReject = submission },
+                                    modifier = Modifier.staggeredDashboardEntrance(index = idx, enabled = playEntrance)
+                                )
                             }
                         }
                     }
@@ -2573,6 +3035,23 @@ fun AdminPortalScreen(
             onConfirm = {
                 adminViewModel.toggleOrgSuspension(org, actorName)
                 orgToToggleSuspension = null
+            }
+        )
+    }
+
+    kycSubmissionToReject?.let { targetSub ->
+        KycRejectReasonDialog(
+            submission = targetSub,
+            isBusy = false,
+            onDismiss = { kycSubmissionToReject = null },
+            onConfirmReject = { reason ->
+                adminViewModel.reviewKycSubmission(
+                    submission = targetSub,
+                    approve = false,
+                    reviewNote = reason,
+                    actorName = actorName,
+                    onSuccess = { kycSubmissionToReject = null }
+                )
             }
         )
     }

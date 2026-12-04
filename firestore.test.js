@@ -3710,6 +3710,281 @@ test("Scanned documents vault: landlord/manager CRUD, tenant receipt upload, vis
   await assertSucceeds(landlordDb.collection("scanned_documents").doc("doc_lease_1").delete());
 });
 
+test("Account-wide scanned_documents vault (ACCOUNT_VAULT): tenant & landlord leases/receipts, ML Kit OCR metadata, strict owner isolation", async () => {
+  const now = pastDate(2000);
+  const sampleJpegDataUri =
+    "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
+  const STAFF_UID = "staff_vault_1";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await seedUser(db, {
+      uid: TENANT_UID,
+      fullName: "Brian Ochieng",
+      email: "tenant@example.com",
+      roles: ["TENANT"],
+      now,
+    });
+    await seedUser(db, {
+      uid: LANDLORD_UID,
+      fullName: "Wanjiku Kamau",
+      email: "owner@example.com",
+      roles: ["LANDLORD"],
+      now,
+    });
+    await seedUser(db, {
+      uid: OTHER_TENANT_UID,
+      fullName: "Lucy Akinyi",
+      email: "other@example.com",
+      roles: ["TENANT"],
+      now,
+    });
+    await seedUser(db, {
+      uid: STAFF_UID,
+      fullName: "Peter Mwangi",
+      email: "staff@example.com",
+      roles: ["MAINTENANCE_STAFF"],
+      now,
+    });
+  });
+
+  const tenantDb = authedDb(TENANT_UID, "tenant@example.com");
+  const landlordDb = authedDb(LANDLORD_UID, "owner@example.com");
+  const otherTenantDb = authedDb(OTHER_TENANT_UID, "other@example.com");
+  const staffDb = authedDb(STAFF_UID, "staff@example.com");
+  const unverifiedTenantDb = authedDb(TENANT_UID, "tenant@example.com", false);
+
+  // 1. Tenant with no active lease/unit/org can save a LEASE_AGREEMENT and PAYMENT_RECEIPT in ACCOUNT_VAULT
+  await assertSucceeds(
+    tenantDb.collection("scanned_documents").doc("acct_tenant_lease_1").set({
+      orgId: "",
+      propertyId: "",
+      propertyName: "",
+      unitId: "",
+      unitNumber: "",
+      ownerUid: TENANT_UID,
+      managerUids: [],
+      authorizedUids: [TENANT_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      storageScope: "ACCOUNT_VAULT",
+      ocrSource: "ML_KIT",
+      documentType: "LEASE_AGREEMENT",
+      title: "Signed 2026 Kilimani Lease",
+      notes: "Digitized via ML Kit Document Scanner",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: [sampleJpegDataUri],
+      extractedReference: "LSE-2026-KLM",
+      extractedAmountCents: 4500000,
+      extractedDateText: "2026-11-01",
+      extractedSummary: "Lease Agreement • KES 45,000.00",
+      aiExtracted: true,
+      tenantVisible: true,
+      uploadedByUid: TENANT_UID,
+      uploadedByName: "Brian Ochieng",
+      uploadedByRole: "TENANT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    tenantDb.collection("scanned_documents").doc("acct_tenant_receipt_1").set({
+      orgId: "",
+      propertyId: "",
+      propertyName: "",
+      unitId: "",
+      unitNumber: "",
+      ownerUid: TENANT_UID,
+      managerUids: [],
+      authorizedUids: [TENANT_UID],
+      tenantUid: TENANT_UID,
+      storageScope: "ACCOUNT_VAULT",
+      ocrSource: "ML_KIT",
+      documentType: "PAYMENT_RECEIPT",
+      title: "M-Pesa Rent Receipt",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: [sampleJpegDataUri],
+      extractedReference: "UBK8812XYZ",
+      extractedAmountCents: 4500000,
+      aiExtracted: true,
+      tenantVisible: true,
+      uploadedByUid: TENANT_UID,
+      uploadedByName: "Brian Ochieng",
+      uploadedByRole: "TENANT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Landlord & maintenance staff can save personal receipts in ACCOUNT_VAULT
+  await assertSucceeds(
+    landlordDb.collection("scanned_documents").doc("acct_landlord_exp_1").set({
+      orgId: "",
+      propertyId: "",
+      propertyName: "",
+      unitId: "",
+      unitNumber: "",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      storageScope: "ACCOUNT_VAULT",
+      ocrSource: "ML_KIT",
+      documentType: "EXPENSE_RECEIPT",
+      title: "Hardware Plumbing Voucher",
+      filterMode: "BLACK_AND_WHITE",
+      pageImageRefs: [sampleJpegDataUri],
+      aiExtracted: true,
+      tenantVisible: false,
+      uploadedByUid: LANDLORD_UID,
+      uploadedByName: "Wanjiku Kamau",
+      uploadedByRole: "LANDLORD",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("scanned_documents").doc("acct_staff_doc_1").set({
+      orgId: "",
+      propertyId: "",
+      propertyName: "",
+      unitId: "",
+      unitNumber: "",
+      ownerUid: STAFF_UID,
+      managerUids: [],
+      authorizedUids: [STAFF_UID],
+      storageScope: "ACCOUNT_VAULT",
+      ocrSource: "NONE",
+      documentType: "OTHER",
+      title: "Tool Purchase Receipt",
+      filterMode: "ORIGINAL",
+      pageImageRefs: [sampleJpegDataUri],
+      aiExtracted: false,
+      tenantVisible: false,
+      uploadedByUid: STAFF_UID,
+      uploadedByName: "Peter Mwangi",
+      uploadedByRole: "MAINTENANCE_STAFF",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Account-vault validation rejects sharing, non-empty orgId, tampered ownerUid, or unverified email
+  await assertFails(
+    tenantDb.collection("scanned_documents").doc("acct_bad_shared").set({
+      orgId: "",
+      propertyId: "",
+      propertyName: "",
+      unitId: "",
+      unitNumber: "",
+      ownerUid: TENANT_UID,
+      managerUids: [],
+      authorizedUids: [TENANT_UID, LANDLORD_UID],
+      storageScope: "ACCOUNT_VAULT",
+      ocrSource: "ML_KIT",
+      documentType: "LEASE_AGREEMENT",
+      title: "Invalid Shared Account Doc",
+      filterMode: "CRISP_DOCUMENT",
+      pageImageRefs: [sampleJpegDataUri],
+      aiExtracted: false,
+      tenantVisible: true,
+      uploadedByUid: TENANT_UID,
+      uploadedByName: "Brian Ochieng",
+      uploadedByRole: "TENANT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    tenantDb.collection("scanned_documents").doc("acct_bad_org").set({
+      orgId: "org_fake",
+      propertyId: "",
+      propertyName: "",
+      unitId: "",
+      unitNumber: "",
+      ownerUid: TENANT_UID,
+      managerUids: [],
+      authorizedUids: [TENANT_UID],
+      storageScope: "ACCOUNT_VAULT",
+      ocrSource: "ML_KIT",
+      documentType: "PAYMENT_RECEIPT",
+      title: "Fake Org Injection",
+      filterMode: "ORIGINAL",
+      pageImageRefs: [sampleJpegDataUri],
+      aiExtracted: false,
+      tenantVisible: true,
+      uploadedByUid: TENANT_UID,
+      uploadedByName: "Brian Ochieng",
+      uploadedByRole: "TENANT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    unverifiedTenantDb.collection("scanned_documents").doc("acct_unverified").set({
+      orgId: "",
+      propertyId: "",
+      propertyName: "",
+      unitId: "",
+      unitNumber: "",
+      ownerUid: TENANT_UID,
+      managerUids: [],
+      authorizedUids: [TENANT_UID],
+      storageScope: "ACCOUNT_VAULT",
+      ocrSource: "ML_KIT",
+      documentType: "PAYMENT_RECEIPT",
+      title: "Unverified Account Doc",
+      filterMode: "ORIGINAL",
+      pageImageRefs: [sampleJpegDataUri],
+      aiExtracted: false,
+      tenantVisible: true,
+      uploadedByUid: TENANT_UID,
+      uploadedByName: "Brian Ochieng",
+      uploadedByRole: "TENANT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Query parity & strict isolation: owner can list own ACCOUNT_VAULT docs; other users blocked
+  const tenantAccountDocs = await assertSucceeds(
+    tenantDb.collection("scanned_documents")
+      .where("ownerUid", "==", TENANT_UID)
+      .where("storageScope", "==", "ACCOUNT_VAULT")
+      .get()
+  );
+  if (tenantAccountDocs.size !== 2) {
+    throw new Error(`Expected 2 ACCOUNT_VAULT docs for tenant, got ${tenantAccountDocs.size}`);
+  }
+  await assertFails(landlordDb.collection("scanned_documents").doc("acct_tenant_lease_1").get());
+  await assertFails(otherTenantDb.collection("scanned_documents").doc("acct_tenant_lease_1").get());
+  await assertFails(
+    landlordDb.collection("scanned_documents")
+      .where("ownerUid", "==", TENANT_UID)
+      .where("storageScope", "==", "ACCOUNT_VAULT")
+      .get()
+  );
+
+  // 5. Update title/notes & delete own ACCOUNT_VAULT doc; cross-user update/delete fails
+  await assertSucceeds(
+    tenantDb.collection("scanned_documents").doc("acct_tenant_lease_1").update({
+      title: "Signed 2026 Kilimani Lease (Verified)",
+      notes: "Checked all pages",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    landlordDb.collection("scanned_documents").doc("acct_tenant_lease_1").update({
+      title: "Landlord hijack",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(landlordDb.collection("scanned_documents").doc("acct_tenant_lease_1").delete());
+  await assertSucceeds(tenantDb.collection("scanned_documents").doc("acct_tenant_lease_1").delete());
+  await assertSucceeds(staffDb.collection("scanned_documents").doc("acct_staff_doc_1").delete());
+});
+
 test("Automated lease renewals and late fees: RBAC, tenant renewal offer response, and owner-only fee waiver", async () => {
   const now = pastDate(5000);
   const startMs = Date.now() - 335 * 86400000;
@@ -5806,3 +6081,718 @@ test("DocumentAnnotation: shared annotations between landlord, manager, and tena
   await assertSucceeds(toggleBatch.commit());
   await assertFails(tenantDb.collection("document_annotations").doc("ll_shared_1").get());
 });
+
+test("Unit Maintenance Logs: zero-PII enforcement, batch creation, staff completion, and turnover access control", async () => {
+  const now = pastDate(20000);
+  const landlordDb = authedDb(LANDLORD_UID, "landlord@rentflow.ke");
+  const managerDb = authedDb(MANAGER_UID, "manager@rentflow.ke");
+  const staffDb = authedDb(STAFF_UID, "staff@rentflow.ke");
+  const priorTenantDb = authedDb(OTHER_TENANT_UID, "prior.tenant@rentflow.ke");
+  const newTenantDb = authedDb(TENANT_UID, "new.tenant@rentflow.ke");
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await seedUser(db, { uid: LANDLORD_UID, fullName: "Wanjiku Kamau", email: "landlord@rentflow.ke", roles: ["LANDLORD"], now });
+    await seedUser(db, { uid: MANAGER_UID, fullName: "Amina Hassan", email: "manager@rentflow.ke", roles: ["PROPERTY_MANAGER"], now });
+    await seedUser(db, { uid: STAFF_UID, fullName: "John Plumber", email: "staff@rentflow.ke", roles: ["MAINTENANCE_STAFF"], now });
+    await seedUser(db, { uid: OTHER_TENANT_UID, fullName: "Prior Resident", email: "prior.tenant@rentflow.ke", roles: ["TENANT"], now });
+    await seedUser(db, { uid: TENANT_UID, fullName: "Brian Ochieng", email: "new.tenant@rentflow.ke", roles: ["TENANT"], now });
+
+    await db.collection("organizations").doc("org_mh").set({
+      name: "Milimani Estates",
+      ownerUid: LANDLORD_UID,
+      country: "Kenya",
+      currency: "KES",
+      defaultDueDay: 5,
+      memberUids: [LANDLORD_UID, MANAGER_UID, STAFF_UID],
+      suspended: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await db.collection("properties").doc("prop_mh").set({
+      orgId: "org_mh",
+      ownerUid: LANDLORD_UID,
+      managerUids: [MANAGER_UID],
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      name: "Kilimani Heights",
+      category: "APARTMENTS",
+      city: "Nairobi",
+      neighborhood: "Kilimani",
+      addressLine: "Argwings Kodhek Rd",
+      description: "Modern block",
+      imageRefs: [],
+      archived: false,
+      hasPublishedUnits: false,
+      totalUnitsCount: 1,
+      occupiedUnitsCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await db.collection("units").doc("unit_mh").set({
+      propertyId: "prop_mh",
+      propertyName: "Kilimani Heights",
+      propertyCity: "Nairobi",
+      propertyCategory: "APARTMENTS",
+      orgId: "org_mh",
+      ownerUid: LANDLORD_UID,
+      managerUids: [MANAGER_UID],
+      authorizedUids: [LANDLORD_UID, MANAGER_UID],
+      unitNumber: "A104",
+      unitType: "TWO_BEDROOM",
+      rentCents: 4500000,
+      depositCents: 4500000,
+      status: "OCCUPIED",
+      amenities: ["Borehole Water"],
+      description: "Spacious 2BR",
+      imageRefs: [],
+      published: false,
+      currentTenantUid: OTHER_TENANT_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Unauthenticated cannot read or write unit maintenance logs
+  await assertFails(unauthDb.collection("units").doc("unit_mh").collection("maintenance_logs").get());
+  await assertFails(
+    unauthDb.collection("units").doc("unit_mh").collection("maintenance_logs").doc("req_prior").set({
+      requestId: "req_prior",
+      unitId: "unit_mh",
+      title: "Fake log",
+    })
+  );
+
+  // Prior tenant CANNOT include PII fields (tenantUid / tenantName / imageRefs) in unit maintenance log
+  await assertFails(
+    priorTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").doc("req_bad_pii").set({
+      requestId: "req_bad_pii",
+      orgId: "org_mh",
+      propertyId: "prop_mh",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_mh",
+      unitNumber: "A104",
+      title: "Sink leak",
+      category: "PLUMBING",
+      priority: "HIGH",
+      status: "SUBMITTED",
+      sanitizedSummary: "Dripping sink",
+      tenantName: "Prior Resident",
+      reportedAtEpochMs: Date.now() - 10000,
+      updatedAtEpochMs: Date.now() - 10000,
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    })
+  );
+
+  // Prior tenant creates maintenance_requests + sanitized maintenance_logs atomically via WriteBatch
+  const createTs = pastDate(8000);
+  const batch = priorTenantDb.batch();
+  batch.set(priorTenantDb.collection("maintenance_requests").doc("req_prior"), {
+    orgId: "org_mh",
+    propertyId: "prop_mh",
+    propertyName: "Kilimani Heights",
+    unitId: "unit_mh",
+    unitNumber: "A104",
+    ownerUid: LANDLORD_UID,
+    managerUids: [MANAGER_UID],
+    authorizedUids: [LANDLORD_UID, MANAGER_UID],
+    tenantUid: OTHER_TENANT_UID,
+    tenantName: "Prior Resident",
+    title: "Kitchen trap leak",
+    description: "Water pooling under kitchen cabinet",
+    category: "PLUMBING",
+    priority: "HIGH",
+    status: "SUBMITTED",
+    repairCostCents: 0,
+    imageRefs: [],
+    createdAt: createTs,
+    updatedAt: createTs,
+  });
+  batch.set(
+    priorTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").doc("req_prior"),
+    {
+      requestId: "req_prior",
+      orgId: "org_mh",
+      propertyId: "prop_mh",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_mh",
+      unitNumber: "A104",
+      title: "Kitchen trap leak",
+      category: "PLUMBING",
+      priority: "HIGH",
+      status: "SUBMITTED",
+      sanitizedSummary: "Water pooling under kitchen cabinet",
+      reportedAtEpochMs: Date.now() - 8000,
+      updatedAtEpochMs: Date.now() - 8000,
+      createdAt: createTs,
+      updatedAt: createTs,
+    }
+  );
+  await assertSucceeds(batch.commit());
+
+  // New tenant CANNOT read unit_mh logs before becoming currentTenantUid
+  await assertFails(newTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").get());
+
+  // Manager assigns staff and staff completes ticket + sanitized log with completedAtEpochMs
+  await assertSucceeds(
+    managerDb.collection("maintenance_requests").doc("req_prior").update({
+      assignedStaffUid: STAFF_UID,
+      assignedStaffName: "John Plumber",
+      status: "ASSIGNED",
+      updatedAt: pastDate(4000),
+    })
+  );
+  const completedAtMs = Date.now() - 2000;
+  await assertSucceeds(
+    staffDb.collection("maintenance_requests").doc("req_prior").update({
+      status: "COMPLETED",
+      repairCostCents: 180000,
+      latestUpdateNote: "Replaced PVC P-trap and tested drainage",
+      completedAtEpochMs: completedAtMs,
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("units").doc("unit_mh").collection("maintenance_logs").doc("req_prior").update({
+      status: "COMPLETED",
+      resolutionNote: "Replaced PVC P-trap and tested drainage",
+      completedAtEpochMs: completedAtMs,
+      updatedAtEpochMs: completedAtMs,
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Lease turnover: unit_mh currentTenantUid moves to new tenant
+  await assertSucceeds(
+    landlordDb.collection("units").doc("unit_mh").update({
+      currentTenantUid: TENANT_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // New tenant CAN list/read sanitized unit maintenance logs, but CANNOT read prior tenant's private ticket
+  const logSnap = await assertSucceeds(
+    newTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").get()
+  );
+  assert.equal(logSnap.docs.length, 1);
+  assert.equal(logSnap.docs[0].data().resolutionNote, "Replaced PVC P-trap and tested drainage");
+  assert.equal(logSnap.docs[0].data().tenantName, undefined);
+  assert.equal(logSnap.docs[0].data().tenantUid, undefined);
+  await assertFails(newTenantDb.collection("maintenance_requests").doc("req_prior").get());
+
+  // Prior tenant immediately loses access to unit maintenance logs upon move-out (while keeping own ticket read)
+  await assertFails(priorTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").get());
+  await assertSucceeds(priorTenantDb.collection("maintenance_requests").doc("req_prior").get());
+
+  // New tenant submits their own repair + sanitized log, then appends follow-up; cannot mark COMPLETED directly
+  const newTs = pastDate(800);
+  const newBatch = newTenantDb.batch();
+  newBatch.set(newTenantDb.collection("maintenance_requests").doc("req_new"), {
+    orgId: "org_mh",
+    propertyId: "prop_mh",
+    propertyName: "Kilimani Heights",
+    unitId: "unit_mh",
+    unitNumber: "A104",
+    ownerUid: LANDLORD_UID,
+    managerUids: [MANAGER_UID],
+    authorizedUids: [LANDLORD_UID, MANAGER_UID],
+    tenantUid: TENANT_UID,
+    tenantName: "Brian Ochieng",
+    title: "Balcony socket loose",
+    description: "Power outlet cover needs tightening",
+    category: "ELECTRICAL",
+    priority: "MEDIUM",
+    status: "SUBMITTED",
+    repairCostCents: 0,
+    imageRefs: [],
+    createdAt: newTs,
+    updatedAt: newTs,
+  });
+  newBatch.set(
+    newTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").doc("req_new"),
+    {
+      requestId: "req_new",
+      orgId: "org_mh",
+      propertyId: "prop_mh",
+      propertyName: "Kilimani Heights",
+      unitId: "unit_mh",
+      unitNumber: "A104",
+      title: "Balcony socket loose",
+      category: "ELECTRICAL",
+      priority: "MEDIUM",
+      status: "SUBMITTED",
+      sanitizedSummary: "Power outlet cover needs tightening",
+      reportedAtEpochMs: Date.now() - 800,
+      updatedAtEpochMs: Date.now() - 800,
+      createdAt: newTs,
+      updatedAt: newTs,
+    }
+  );
+  await assertSucceeds(newBatch.commit());
+
+  await assertSucceeds(
+    newTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").doc("req_new").update({
+      resolutionNote: "Resident follow-up: Available after 4 PM",
+      updatedAtEpochMs: Date.now() - 500,
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    newTenantDb.collection("units").doc("unit_mh").collection("maintenance_logs").doc("req_new").update({
+      status: "COMPLETED",
+      updatedAtEpochMs: Date.now() - 300,
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Landlord can read unit maintenance logs
+  await assertSucceeds(
+    landlordDb.collection("units").doc("unit_mh").collection("maintenance_logs").get()
+  );
+});
+
+test("Credibility & KYC Verification: anti-self-approval, OCR/Admin KYC, landlord ownership & Paybill rules, and trust seals", async () => {
+  const now = pastDate(15000);
+  const landlordDb = authedDb(LANDLORD_UID, "owner@rentflow.ke");
+  const tenantDb = authedDb(TENANT_UID, "tenant@rentflow.ke");
+  const otherDb = authedDb(OTHER_TENANT_UID, "other@rentflow.ke");
+  const adminDb = authedDb(ADMIN_UID, "admin@rentflow.ke");
+  const validPageRef = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgK";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("admins").doc(ADMIN_UID).set({ role: "ADMIN" });
+    await seedUser(db, { uid: ADMIN_UID, fullName: "Platform Admin", email: "admin@rentflow.ke", roles: ["ADMIN"], now });
+    await seedUser(db, { uid: LANDLORD_UID, fullName: "Wanjiku Kamau", email: "owner@rentflow.ke", roles: ["LANDLORD"], now });
+    await seedUser(db, { uid: TENANT_UID, fullName: "Brian Ochieng", email: "tenant@rentflow.ke", roles: ["TENANT"], now });
+    await seedUser(db, { uid: OTHER_TENANT_UID, fullName: "Mercy Wambui", email: "other@rentflow.ke", roles: ["TENANT"], now });
+
+    await db.collection("organizations").doc("org_cred").set({
+      name: "Kilimani Estates",
+      ownerUid: LANDLORD_UID,
+      country: "Kenya",
+      currency: "KES",
+      defaultDueDay: 5,
+      memberUids: [LANDLORD_UID],
+      suspended: false,
+      verified: false,
+      ownershipStatus: "UNVERIFIED",
+      paybillVerified: false,
+      mpesaPaybill: "522522",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // 1. Tenant CANNOT self-approve kycStatus = ADMIN_APPROVED
+  await assertFails(
+    tenantDb.collection("users").doc(TENANT_UID).update({
+      kycStatus: "ADMIN_APPROVED",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // 2. Tenant CANNOT set OCR_VERIFIED without an existing owned scanned_documents record
+  await assertFails(
+    tenantDb.collection("users").doc(TENANT_UID).update({
+      idNumber: "29481023",
+      kycStatus: "OCR_VERIFIED",
+      idOcrMatched: true,
+      idScanDocId: "missing_scan_doc",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // 3. Tenant submits Account Vault ID scan + KycSubmission + UserProfile OCR_VERIFIED atomically via WriteBatch
+  const kycTs = pastDate(4000);
+  const kycBatch = tenantDb.batch();
+  kycBatch.set(tenantDb.collection("scanned_documents").doc("scan_id_tenant"), {
+    orgId: "",
+    propertyId: "",
+    propertyName: "",
+    unitId: "",
+    unitNumber: "",
+    ownerUid: TENANT_UID,
+    managerUids: [],
+    authorizedUids: [TENANT_UID],
+    storageScope: "ACCOUNT_VAULT",
+    ocrSource: "ML_KIT",
+    documentType: "TENANT_ID_KYC",
+    title: "National ID Scan",
+    filterMode: "CRISP_DOCUMENT",
+    pageImageRefs: [validPageRef],
+    extractedReference: "29481023",
+    extractedSummary: "National ID matched 29481023",
+    aiExtracted: false,
+    tenantVisible: false,
+    uploadedByUid: TENANT_UID,
+    uploadedByName: "Brian Ochieng",
+    uploadedByRole: "TENANT",
+    createdAt: kycTs,
+    updatedAt: kycTs,
+  });
+  kycBatch.set(tenantDb.collection("kyc_submissions").doc("kyc_tenant_1"), {
+    applicantUid: TENANT_UID,
+    applicantName: "Brian Ochieng",
+    applicantEmail: "tenant@rentflow.ke",
+    applicantPhone: "+254712345678",
+    submissionType: "IDENTITY_KYC",
+    idNumberMasked: "••••1023",
+    idNumberHash: "a1b2c3d4e5f60123456789abcdef0123",
+    ocrMatched: true,
+    ocrMatchedCandidate: "29481023",
+    ocrExtractedText: "REPUBLIC OF KENYA ID 29481023",
+    scanDocId: "scan_id_tenant",
+    pageImageRefs: [validPageRef],
+    status: "OCR_VERIFIED",
+    submittedAtEpochMs: Date.now() - 3000,
+    createdAt: kycTs,
+    updatedAt: kycTs,
+  });
+  kycBatch.update(tenantDb.collection("users").doc(TENANT_UID), {
+    phoneNumber: "+254712345678",
+    emergencyContactName: "Mary Ochieng",
+    emergencyContactPhone: "+254722111222",
+    idNumber: "29481023",
+    kycStatus: "OCR_VERIFIED",
+    idOcrMatched: true,
+    idScanDocId: "scan_id_tenant",
+    kycSubmittedAtEpochMs: Date.now() - 3000,
+    updatedAt: kycTs,
+  });
+  await assertSucceeds(kycBatch.commit());
+
+  // Other user CANNOT read tenant's KYC submission
+  await assertFails(otherDb.collection("kyc_submissions").doc("kyc_tenant_1").get());
+  await assertSucceeds(tenantDb.collection("kyc_submissions").doc("kyc_tenant_1").get());
+
+  // Verified user CANNOT silently swap idNumber while keeping OCR_VERIFIED without resetting or submitting new scan
+  await assertFails(
+    tenantDb.collection("users").doc(TENANT_UID).update({
+      idNumber: "99887766",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // 4. Non-admin CANNOT review KYC submission; Admin CAN approve it
+  await assertFails(
+    tenantDb.collection("kyc_submissions").doc("kyc_tenant_1").update({
+      status: "ADMIN_APPROVED",
+      reviewedAtEpochMs: Date.now(),
+      reviewedByUid: TENANT_UID,
+      updatedAt: pastDate(250),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("kyc_submissions").doc("kyc_tenant_1").update({
+      status: "ADMIN_APPROVED",
+      reviewedAtEpochMs: Date.now() - 200,
+      reviewedByUid: ADMIN_UID,
+      reviewNote: "Clear ID image confirmed",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // 5. Landlord CANNOT self-verify organization paybillVerified or ownershipStatus = VERIFIED
+  await assertFails(
+    landlordDb.collection("organizations").doc("org_cred").update({
+      ownershipStatus: "VERIFIED",
+      paybillVerified: true,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Landlord submits ownership proof + Paybill KYC batch cleanly
+  const ownTs = pastDate(2500);
+  const ownBatch = landlordDb.batch();
+  ownBatch.set(landlordDb.collection("scanned_documents").doc("scan_deed_ll"), {
+    orgId: "",
+    propertyId: "",
+    propertyName: "",
+    unitId: "",
+    unitNumber: "",
+    ownerUid: LANDLORD_UID,
+    managerUids: [],
+    authorizedUids: [LANDLORD_UID],
+    storageScope: "ACCOUNT_VAULT",
+    ocrSource: "ML_KIT",
+    documentType: "OTHER",
+    title: "Title Deed Scan",
+    filterMode: "CRISP_DOCUMENT",
+    pageImageRefs: [validPageRef],
+    aiExtracted: false,
+    tenantVisible: false,
+    uploadedByUid: LANDLORD_UID,
+    uploadedByName: "Wanjiku Kamau",
+    uploadedByRole: "LANDLORD",
+    createdAt: ownTs,
+    updatedAt: ownTs,
+  });
+  ownBatch.set(landlordDb.collection("kyc_submissions").doc("kyc_own_1"), {
+    applicantUid: LANDLORD_UID,
+    applicantName: "Wanjiku Kamau",
+    applicantEmail: "owner@rentflow.ke",
+    applicantPhone: "+254700112233",
+    submissionType: "LANDLORD_OWNERSHIP_KYC",
+    idNumberMasked: "Title Deed",
+    idNumberHash: "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+    ocrMatched: false,
+    scanDocId: "scan_deed_ll",
+    pageImageRefs: [validPageRef],
+    orgId: "org_cred",
+    orgName: "Kilimani Estates",
+    ownershipProofCategory: "TITLE_DEED",
+    mpesaShortcode: "522522",
+    status: "PENDING_ADMIN_REVIEW",
+    submittedAtEpochMs: Date.now() - 2000,
+    createdAt: ownTs,
+    updatedAt: ownTs,
+  });
+  ownBatch.update(landlordDb.collection("organizations").doc("org_cred"), {
+    ownershipStatus: "PENDING_REVIEW",
+    paybillVerified: false,
+    updatedAt: ownTs,
+  });
+  await assertSucceeds(ownBatch.commit());
+
+  // Property creation with paybillVerified = true fails before Admin verifies org
+  const propBase = {
+    orgId: "org_cred",
+    ownerUid: LANDLORD_UID,
+    managerUids: [],
+    authorizedUids: [LANDLORD_UID],
+    name: "Kilimani Manor",
+    category: "APARTMENTS",
+    city: "Nairobi",
+    neighborhood: "Kilimani",
+    addressLine: "Denis Pritt Rd",
+    description: "Secure court",
+    imageRefs: [],
+    archived: false,
+    hasPublishedUnits: true,
+    totalUnitsCount: 1,
+    occupiedUnitsCount: 0,
+    landlordVerified: false,
+    paybillVerified: false,
+    mpesaPaybill: "522522",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(
+    landlordDb.collection("properties").doc("prop_spoof_pb").set({
+      ...propBase,
+      paybillVerified: true,
+    })
+  );
+
+  // Admin approves ownership KYC & sets org paybillVerified = true
+  await assertSucceeds(
+    adminDb.collection("kyc_submissions").doc("kyc_own_1").update({
+      status: "ADMIN_APPROVED",
+      reviewedAtEpochMs: Date.now() - 100,
+      reviewedByUid: ADMIN_UID,
+      reviewNote: "Title deed and Paybill confirmed",
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("organizations").doc("org_cred").update({
+      verified: true,
+      ownershipStatus: "VERIFIED",
+      paybillVerified: true,
+      verifiedAtEpochMs: Date.now() - 100,
+      verifiedByUid: ADMIN_UID,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Now Landlord CAN create Property and published Unit with verified Paybill + Landlord flags
+  await assertSucceeds(
+    landlordDb.collection("properties").doc("prop_cred").set({
+      ...propBase,
+      landlordVerified: true,
+      paybillVerified: true,
+    })
+  );
+  await assertSucceeds(
+    landlordDb.collection("units").doc("unit_cred").set({
+      propertyId: "prop_cred",
+      propertyName: "Kilimani Manor",
+      propertyCity: "Nairobi",
+      propertyCategory: "APARTMENTS",
+      orgId: "org_cred",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      unitNumber: "B2",
+      unitType: "ONE_BEDROOM",
+      rentCents: 3800000,
+      depositCents: 3800000,
+      status: "AVAILABLE",
+      amenities: ["CCTV", "Wi-Fi"],
+      description: "Verified unit",
+      imageRefs: [],
+      published: true,
+      landlordVerified: true,
+      paybillVerified: true,
+      mpesaPaybill: "522522",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 6. Application applicantIdVerified anti-spoofing: unverified other user FAILS, OCR_VERIFIED tenant SUCCEEDS
+  await assertFails(
+    otherDb.collection("applications").doc("app_spoof").set({
+      unitId: "unit_cred",
+      unitNumber: "B2",
+      propertyId: "prop_cred",
+      propertyName: "Kilimani Manor",
+      orgId: "org_cred",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      applicantUid: OTHER_TENANT_UID,
+      applicantName: "Mercy Wambui",
+      applicantPhone: "+254711223344",
+      desiredMoveInDate: "2026-12-15",
+      status: "SUBMITTED",
+      applicantIdVerified: true,
+      createdAt: pastDate(100),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    tenantDb.collection("applications").doc("app_verified").set({
+      unitId: "unit_cred",
+      unitNumber: "B2",
+      propertyId: "prop_cred",
+      propertyName: "Kilimani Manor",
+      orgId: "org_cred",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      applicantUid: TENANT_UID,
+      applicantName: "Brian Ochieng",
+      applicantPhone: "+254712345678",
+      desiredMoveInDate: "2026-12-15",
+      status: "SUBMITTED",
+      applicantIdVerified: true,
+      createdAt: pastDate(100),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 7. Lease trustSealDigest + payment_receipts linked PAID invoice rules
+  await assertSucceeds(
+    landlordDb.collection("leases").doc("lease_cred").set({
+      orgId: "org_cred",
+      propertyId: "prop_cred",
+      propertyName: "Kilimani Manor",
+      unitId: "unit_cred",
+      unitNumber: "B2",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      tenantPhone: "+254712345678",
+      rentCents: 3800000,
+      depositCents: 3800000,
+      startDateEpochMs: Date.now() - 864000000,
+      endDateEpochMs: Date.now() + 3000000000,
+      dueDayOfMonth: 5,
+      status: "ACTIVE",
+      creditBalanceCents: 0,
+      termsSummary: "Standard sealed lease",
+      tenantIdVerified: true,
+      landlordIdVerified: true,
+      trustSealDigest: "SEAL-1234-ABCD-5678-EF90-1122-3344",
+      createdAt: pastDate(100),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("invoices").doc("inv_cred_paid").set({
+      invoiceNumber: "INV-202612-B2",
+      leaseId: "lease_cred",
+      orgId: "org_cred",
+      propertyId: "prop_cred",
+      propertyName: "Kilimani Manor",
+      unitId: "unit_cred",
+      unitNumber: "B2",
+      ownerUid: LANDLORD_UID,
+      managerUids: [],
+      authorizedUids: [LANDLORD_UID],
+      tenantUid: TENANT_UID,
+      tenantName: "Brian Ochieng",
+      billingPeriod: "2026-12",
+      rentCents: 3800000,
+      extraChargesCents: 0,
+      previousBalanceCents: 0,
+      totalDueCents: 3800000,
+      paidCents: 3800000,
+      outstandingCents: 0,
+      dueDateEpochMs: Date.now() - 1000,
+      issuedAtEpochMs: Date.now() - 86400000,
+      paidAtEpochMs: Date.now() - 500,
+      status: "PAID",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const validReceiptDoc = {
+    receiptNumber: "RCP-202612-B2-PAID",
+    invoiceId: "inv_cred_paid",
+    invoiceNumber: "INV-202612-B2",
+    leaseId: "lease_cred",
+    orgId: "org_cred",
+    propertyId: "prop_cred",
+    propertyName: "Kilimani Manor",
+    unitId: "unit_cred",
+    unitNumber: "B2",
+    ownerUid: LANDLORD_UID,
+    managerUids: [],
+    authorizedUids: [LANDLORD_UID],
+    tenantUid: TENANT_UID,
+    tenantName: "Brian Ochieng",
+    billingPeriod: "2026-12",
+    paymentReferenceCode: "UBK7X92M10",
+    paymentMethod: "M-Pesa Paybill",
+    totalPaidCents: 3800000,
+    totalDueCents: 3800000,
+    paidAtEpochMs: Date.now() - 500,
+    generatedAtEpochMs: Date.now() - 300,
+    generatedByUid: LANDLORD_UID,
+    generatedByName: "Wanjiku Kamau",
+    fileName: "rentflow_receipt_RCP-202612-B2-PAID.pdf",
+    mimeType: "application/pdf",
+    fileSizeBytes: 1200,
+    pdfDataUri: "data:application/pdf;base64,JVBERi0xLjQKMSAwIG9iago8PAovVHlwZSAvQ2F0YWxvZwo+PgplbmRvYmo=",
+    status: "ISSUED",
+    trustSealDigest: "SEAL-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF",
+    createdAt: pastDate(100),
+    updatedAt: pastDate(100),
+  };
+
+  // Tenant cannot create a payment_receipt
+  await assertFails(
+    tenantDb.collection("payment_receipts").doc("inv_cred_paid").set({
+      ...validReceiptDoc,
+      generatedByUid: TENANT_UID,
+    })
+  );
+
+  // Landlord creates receipt with trustSealDigest; Tenant & Landlord can read
+  await assertSucceeds(landlordDb.collection("payment_receipts").doc("inv_cred_paid").set(validReceiptDoc));
+  await assertSucceeds(tenantDb.collection("payment_receipts").doc("inv_cred_paid").get());
+  await assertFails(otherDb.collection("payment_receipts").doc("inv_cred_paid").get());
+});
+
+

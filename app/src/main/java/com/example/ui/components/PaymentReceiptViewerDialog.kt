@@ -71,6 +71,8 @@ import com.example.domain.finance.CurrencyUtils
 import com.example.domain.finance.PaymentReceiptPdfGenerator
 import com.example.domain.model.PaymentReceiptPdf
 import com.example.domain.model.PaymentReceiptStatus
+import com.example.domain.security.TrustSealGenerator
+import com.example.domain.security.TrustSealStatus
 import com.example.ui.theme.PaperWhite
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
@@ -86,6 +88,8 @@ fun PaymentReceiptViewerDialog(
     BackHandler(onBack = onDismiss)
 
     var actionNotice by remember { mutableStateOf<String?>(null) }
+    var showTrustSealDialog by remember { mutableStateOf(false) }
+    val sealVerification = remember(receipt) { TrustSealGenerator.verifyReceiptSeal(receipt) }
     var renderedPages by remember(receipt.id, receipt.updatedAt) {
         mutableStateOf<List<ImageBitmap>>(emptyList())
     }
@@ -285,10 +289,19 @@ fun PaymentReceiptViewerDialog(
                                         )
                                     }
                                 }
-                                StatusPill(
-                                    label = receipt.statusEnum().label,
-                                    tone = if (receipt.statusEnum() == PaymentReceiptStatus.ISSUED) PillTone.SUCCESS else PillTone.ERROR
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    StatusPill(
+                                        label = receipt.statusEnum().label,
+                                        tone = if (receipt.statusEnum() == PaymentReceiptStatus.ISSUED) PillTone.SUCCESS else PillTone.ERROR
+                                    )
+                                    TrustSealBadgeChip(
+                                        verification = sealVerification,
+                                        onClick = { showTrustSealDialog = true }
+                                    )
+                                }
                             }
                         }
                     }
@@ -349,17 +362,29 @@ fun PaymentReceiptViewerDialog(
                         }
                     } else {
                         item {
-                            ReceiptStructuredFallbackCard(receipt = receipt)
+                            ReceiptStructuredFallbackCard(
+                                receipt = receipt,
+                                sealVerification = sealVerification
+                            )
                         }
                     }
                 }
             }
         }
+        if (showTrustSealDialog) {
+            TrustSealVerifierDialog(
+                verification = sealVerification,
+                onDismiss = { showTrustSealDialog = false }
+            )
+        }
     }
 }
 
 @Composable
-private fun ReceiptStructuredFallbackCard(receipt: PaymentReceiptPdf) {
+private fun ReceiptStructuredFallbackCard(
+    receipt: PaymentReceiptPdf,
+    sealVerification: com.example.domain.security.TrustSealVerification
+) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = PaperWhite),
@@ -417,6 +442,14 @@ private fun ReceiptStructuredFallbackCard(receipt: PaymentReceiptPdf) {
             ReceiptMetaLine("Paid Date", CurrencyUtils.formatDateTime(receipt.paidAtEpochMs))
             ReceiptMetaLine("Generated On", CurrencyUtils.formatDateTime(receipt.generatedAtEpochMs))
             ReceiptMetaLine("Confirmed By", receipt.generatedByName)
+            ReceiptMetaLine(
+                "Trust Seal",
+                when (sealVerification.status) {
+                    TrustSealStatus.VERIFIED -> sealVerification.storedDigest ?: "Verified"
+                    TrustSealStatus.NOT_ISSUED -> "Legacy record"
+                    TrustSealStatus.MISMATCH -> "Checksum mismatch"
+                }
+            )
             if (!receipt.voidReason.isNullOrBlank()) {
                 ReceiptMetaLine("Void Reason", receipt.voidReason)
             }

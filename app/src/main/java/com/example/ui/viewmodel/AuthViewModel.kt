@@ -6,10 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.AuthSignInResult
 import com.example.data.repository.UserOrgRepository
 import com.example.data.repository.UserRepository
+import com.example.domain.finance.IdOcrMatchResult
+import com.example.domain.model.KycStatus
+import com.example.domain.model.KycSubmission
 import com.example.domain.model.Organization
+import com.example.domain.model.OwnershipProofCategory
 import com.example.domain.model.RoleInvite
+import com.example.domain.model.ScanFilterMode
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
+import com.example.domain.security.IdentityVerificationHelper
+import com.example.domain.security.ProfileCompletenessStatus
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -94,6 +102,28 @@ class AuthViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = if (currentUserId.isNullOrBlank()) UiState.Success(null) else UiState.Loading
+        )
+
+    val profileCompleteness: StateFlow<ProfileCompletenessStatus> = userProfile
+        .map { state ->
+            IdentityVerificationHelper.evaluateProfileCompleteness((state as? UiState.Success)?.data)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = IdentityVerificationHelper.evaluateProfileCompleteness(null)
+        )
+
+    val myKycSubmissions: StateFlow<UiState<List<KycSubmission>>> =
+        if (currentUserId.isNullOrBlank()) {
+            flowOf<UiState<List<KycSubmission>>>(UiState.Success(emptyList()))
+        } else {
+            userOrgRepo.observeMyKycSubmissions(currentUserId)
+                .asUiState("AuthVM", "Failed to load verification submissions")
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = if (currentUserId.isNullOrBlank()) UiState.Success(emptyList()) else UiState.Loading
         )
 
     val organizations: StateFlow<UiState<List<Organization>>> =
@@ -493,20 +523,102 @@ class AuthViewModel(
     ) {
         viewModelScope.launch {
             _busy.value = true
+            val current = (userProfile.value as? UiState.Success)?.data
             val res = userOrgRepo.updateProfile(
-                fullName,
-                phoneNumber,
-                idNumber,
-                emergencyContactName,
-                emergencyContactPhone,
-                notifyRentDue,
-                notifyMaintenance,
-                notifyAnnouncements
+                fullName = fullName,
+                phoneNumber = phoneNumber,
+                idNumber = idNumber,
+                emergencyContactName = emergencyContactName,
+                emergencyContactPhone = emergencyContactPhone,
+                notifyRentDue = notifyRentDue,
+                notifyMaintenance = notifyMaintenance,
+                notifyAnnouncements = notifyAnnouncements,
+                currentProfile = current
             )
             _busy.value = false
             _feedback.value = res.fold(
                 onSuccess = { "Profile updated" },
                 onFailure = { it.localizedMessage ?: "Failed to update profile" }
+            )
+        }
+    }
+
+    fun submitIdentityKyc(
+        profile: UserProfile,
+        fullName: String,
+        phoneNumber: String,
+        emergencyContactName: String,
+        emergencyContactPhone: String,
+        idNumber: String,
+        pageImageRefs: List<String>,
+        ocrMatch: IdOcrMatchResult,
+        ocrExtractedText: String?,
+        filterMode: ScanFilterMode = ScanFilterMode.CRISP_DOCUMENT,
+        onSuccess: (KycStatus) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _busy.value = true
+            val res = userOrgRepo.submitIdentityKyc(
+                profile = profile,
+                fullName = fullName,
+                phoneNumber = phoneNumber,
+                emergencyContactName = emergencyContactName,
+                emergencyContactPhone = emergencyContactPhone,
+                idNumber = idNumber,
+                pageImageRefs = pageImageRefs,
+                ocrMatch = ocrMatch,
+                ocrExtractedText = ocrExtractedText,
+                filterMode = filterMode
+            )
+            _busy.value = false
+            res.fold(
+                onSuccess = { status ->
+                    _feedback.value = when (status) {
+                        KycStatus.OCR_VERIFIED -> "Identity verified instantly via ML Kit OCR"
+                        KycStatus.PENDING_ADMIN_REVIEW -> "ID scan submitted to Admin KYC review queue"
+                        else -> "Identity verification updated (${status.label})"
+                    }
+                    onSuccess(status)
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to submit identity verification"
+                }
+            )
+        }
+    }
+
+    fun submitLandlordOwnershipKyc(
+        profile: UserProfile,
+        org: Organization,
+        proofCategory: OwnershipProofCategory,
+        mpesaPaybill: String?,
+        mpesaTill: String?,
+        pageImageRefs: List<String>,
+        ocrExtractedText: String? = null,
+        filterMode: ScanFilterMode = ScanFilterMode.CRISP_DOCUMENT,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _busy.value = true
+            val res = userOrgRepo.submitLandlordOwnershipKyc(
+                profile = profile,
+                org = org,
+                proofCategory = proofCategory,
+                mpesaPaybill = mpesaPaybill,
+                mpesaTill = mpesaTill,
+                pageImageRefs = pageImageRefs,
+                ocrExtractedText = ocrExtractedText,
+                filterMode = filterMode
+            )
+            _busy.value = false
+            res.fold(
+                onSuccess = {
+                    _feedback.value = "Ownership & Paybill verification submitted for Admin review"
+                    onSuccess()
+                },
+                onFailure = {
+                    _feedback.value = it.localizedMessage ?: "Failed to submit ownership verification"
+                }
             )
         }
     }
