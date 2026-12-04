@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
@@ -606,6 +607,7 @@ private fun RoleRoutedWorkspace(
     var activePortfolioDeepLink by remember { mutableStateOf<PushDeepLink?>(null) }
     var showCreateOrgDialog by remember { mutableStateOf(false) }
     var triggerAddProperty by remember { mutableStateOf(false) }
+    var triggerOpenPortfolioMap by remember { mutableStateOf(false) }
     var triggerRecordPayment by remember { mutableStateOf(false) }
     var triggerRecordExpense by remember { mutableStateOf(false) }
     var triggerCreateMaint by remember { mutableStateOf(false) }
@@ -1476,7 +1478,11 @@ private fun RoleRoutedWorkspace(
                                         },
                                         canCreateProperty = canCreateProperty,
                                         onOpenDocumentScanner = { showGlobalAccountScanner = true },
-                                        onOpenAccountVault = { showGlobalAccountVault = true }
+                                        onOpenAccountVault = { showGlobalAccountVault = true },
+                                        onOpenPortfolioMap = {
+                                            triggerOpenPortfolioMap = true
+                                            currentRoute = "portfolio"
+                                        }
                                     )
                                 }
                                 "portfolio" -> landlordVm?.let { lVm ->
@@ -1505,7 +1511,9 @@ private fun RoleRoutedWorkspace(
                                         isRecentlyAuthenticated = { authViewModel.isRecentlySignedIn() },
                                         onReauthenticate = { ctx -> authViewModel.verifyRecentGoogleAuth(ctx) },
                                         deepLinkTarget = activePortfolioDeepLink,
-                                        onConsumeDeepLinkTarget = { activePortfolioDeepLink = null }
+                                        onConsumeDeepLinkTarget = { activePortfolioDeepLink = null },
+                                        openPropertiesMapImmediately = triggerOpenPortfolioMap,
+                                        onConsumePropertiesMapTrigger = { triggerOpenPortfolioMap = false }
                                     )
                                 }
                                 "finance" -> if (landlordVm != null && paymentMethodVm != null) {
@@ -1876,6 +1884,16 @@ private fun RoleRoutedWorkspace(
                                     triggerAddProperty = true
                                     currentRoute = "portfolio"
                                 }
+                            }
+                        ),
+                        DashboardFabAction(
+                            id = "portfolio_map",
+                            label = "Portfolio Map",
+                            subtitle = "View properties & unit vacancies on map",
+                            icon = Icons.Filled.LocationOn,
+                            onClick = {
+                                triggerOpenPortfolioMap = true
+                                currentRoute = "portfolio"
                             }
                         ),
                         DashboardFabAction(

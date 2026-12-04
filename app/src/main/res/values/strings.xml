@@ -242,4 +242,25 @@
     <string name="trust_seal_legacy">Legacy Record</string>
     <string name="trust_seal_mismatch">Seal Mismatch</string>
     <string name="trust_seal_dialog_title">Tamper-Evident Trust Seal</string>
+    <string name="portfolio_view_list">List (%1$d)</string>
+    <string name="portfolio_view_map">Map (%1$d)</string>
+    <string name="dashboard_quick_portfolio_map">Portfolio Map</string>
+    <string name="portfolio_map_filter_all">All (%1$d)</string>
+    <string name="portfolio_map_filter_vacant">Has Vacancies (%1$d)</string>
+    <string name="portfolio_map_filter_full">Full (%1$d)</string>
+    <string name="portfolio_map_filter_needs_pin">Needs Pin (%1$d)</string>
+    <string name="portfolio_map_legend_vacant">Vacant</string>
+    <string name="portfolio_map_legend_turnover">Notice / Maint.</string>
+    <string name="portfolio_map_legend_full">Full</string>
+    <string name="portfolio_map_legend_approx">Approx. Pin</string>
+    <string name="portfolio_map_fit_all_cd">Fit all properties on map</string>
+    <string name="portfolio_map_action_view_units">View Units (%1$d)</string>
+    <string name="portfolio_map_action_edit_pin">Edit Pin</string>
+    <string name="portfolio_map_action_set_pin">Set Exact Pin</string>
+    <string name="portfolio_map_action_add_unit">Add Unit</string>
+    <string name="portfolio_map_action_qr_poster">QR Poster</string>
+    <string name="portfolio_map_empty_filter_title">No Matching Properties</string>
+    <string name="portfolio_map_empty_filter_message">No active buildings match this availability or pin filter.</string>
+    <string name="portfolio_map_show_all">Show All Properties</string>
+    <string name="portfolio_map_preview_badge">Interactive Portfolio Grid</string>
 </resources>

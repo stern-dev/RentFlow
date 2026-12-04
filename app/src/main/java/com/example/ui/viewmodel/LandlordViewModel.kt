@@ -185,6 +185,10 @@ class LandlordViewModel(
         _unitFilterState.update { it.copy(propertyId = if (it.propertyId == propertyId) null else propertyId) }
     }
 
+    fun focusUnitsForProperty(propertyId: String) {
+        _unitFilterState.value = UnitMatrixFilterState(propertyId = propertyId)
+    }
+
     fun setUnitSearchQuery(query: String) {
         _unitFilterState.update { it.copy(searchQuery = query) }
     }

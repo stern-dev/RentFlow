@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -148,6 +150,7 @@ import com.example.ui.components.DashboardCardListSkeleton
 import com.example.ui.components.DashboardSkeletonVariant
 import com.example.ui.components.LandlordDepositSettlementDialog
 import com.example.ui.components.LandlordMoveInChecklistDialog
+import com.example.ui.components.LandlordPortfolioMapView
 import com.example.ui.components.LandlordQrPosterStudioDialog
 import com.example.ui.components.LeaseAutomationBadges
 import com.example.ui.components.LeaseAutomationPolicyDialog
@@ -194,7 +197,9 @@ fun LandlordPortfolioScreen(
     isRecentlyAuthenticated: () -> Boolean = { true },
     onReauthenticate: suspend (Context) -> Result<Unit> = { Result.success(Unit) },
     deepLinkTarget: PushDeepLink? = null,
-    onConsumeDeepLinkTarget: () -> Unit = {}
+    onConsumeDeepLinkTarget: () -> Unit = {},
+    openPropertiesMapImmediately: Boolean = false,
+    onConsumePropertiesMapTrigger: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val propsState by viewModel.properties.collectAsStateWithLifecycle()
@@ -239,6 +244,14 @@ fun LandlordPortfolioScreen(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showPropertiesMap by remember { mutableStateOf(openPropertiesMapImmediately) }
+    LaunchedEffect(openPropertiesMapImmediately) {
+        if (openPropertiesMapImmediately) {
+            selectedTab = 0
+            showPropertiesMap = true
+            onConsumePropertiesMapTrigger()
+        }
+    }
     var showAddPropertyDialog by remember { mutableStateOf(openAddPropertyImmediately && canCreateProperty) }
     var showInviteTeamDialog by remember { mutableStateOf(false) }
     var propertyToEdit by remember { mutableStateOf<Property?>(null) }
@@ -332,7 +345,7 @@ fun LandlordPortfolioScreen(
     Scaffold(
         containerColor = Color.Transparent,
         floatingActionButton = {
-            val showFab = (selectedTab == 0 && (canCreateProperty || organizations.isEmpty())) ||
+            val showFab = (selectedTab == 0 && !showPropertiesMap && (canCreateProperty || organizations.isEmpty())) ||
                 (selectedTab == 1 && (creatableProperties.isNotEmpty() || (organizations.isEmpty() && canCreateProperty)))
             if (showFab) {
                 FloatingActionButton(
@@ -409,6 +422,12 @@ fun LandlordPortfolioScreen(
                         } else {
                             historyPropertyPicker = prop
                         }
+                    },
+                    showMapView = showPropertiesMap,
+                    onToggleMapView = { showPropertiesMap = it },
+                    onOpenUnitsForProperty = { prop ->
+                        viewModel.focusUnitsForProperty(prop.id)
+                        selectedTab = 1
                     }
                 )
                 1 -> UnitsMatrixTab(
@@ -1130,7 +1149,10 @@ private fun PropertiesTab(
     onToggleArchive: (Property) -> Unit,
     onDeleteProperty: (Property) -> Unit,
     onOpenQrPoster: (Property) -> Unit = {},
-    onOpenRepairLogs: (Property) -> Unit = {}
+    onOpenRepairLogs: (Property) -> Unit = {},
+    showMapView: Boolean = false,
+    onToggleMapView: (Boolean) -> Unit = {},
+    onOpenUnitsForProperty: (Property) -> Unit = {}
 ) {
     if (organizations.isEmpty()) {
         Box(Modifier.padding(16.dp)) {
@@ -1149,6 +1171,9 @@ private fun PropertiesTab(
         return
     }
 
+    val loadedProperties = (propsState as? UiState.Success)?.data ?: emptyList()
+    val activeMapPinCount = remember(loadedProperties) { loadedProperties.count { !it.archived } }
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (organizations.size > 1) {
             LazyRow(
@@ -1165,7 +1190,52 @@ private fun PropertiesTab(
             }
         }
 
-        if (canInviteTeam) {
+        if (loadedProperties.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                FilterChip(
+                    selected = !showMapView,
+                    onClick = { onToggleMapView(false) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ViewList,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(androidx.compose.ui.res.stringResource(com.example.R.string.portfolio_view_list, loadedProperties.size))
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("properties_view_list_button")
+                )
+                FilterChip(
+                    selected = showMapView,
+                    onClick = { onToggleMapView(true) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Map,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(androidx.compose.ui.res.stringResource(com.example.R.string.portfolio_view_map, activeMapPinCount))
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("properties_view_map_button")
+                )
+            }
+        }
+
+        if (canInviteTeam && !showMapView) {
             val pendingTeamInvites = orgInvites.filter { it.statusEnum() == InviteStatus.PENDING }
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -1273,6 +1343,20 @@ private fun PropertiesTab(
                             art = EmptyStateArt.PORTFOLIO
                         )
                     }
+                } else if (showMapView) {
+                    LandlordPortfolioMapView(
+                        properties = props,
+                        units = units,
+                        canManageProperty = canManageProperty,
+                        canCreateUnit = canCreateUnit,
+                        onOpenUnitsForProperty = onOpenUnitsForProperty,
+                        onConfirmLocationPin = onConfirmLocationPin,
+                        onAddUnit = onAddUnit,
+                        onOpenQrPoster = onOpenQrPoster,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 8.dp)
+                    )
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HomeWork
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -50,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -110,7 +112,8 @@ fun LandlordDashboardScreen(
     onOpenAddProperty: () -> Unit,
     canCreateProperty: Boolean = true,
     onOpenDocumentScanner: () -> Unit = {},
-    onOpenAccountVault: () -> Unit = {}
+    onOpenAccountVault: () -> Unit = {},
+    onOpenPortfolioMap: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val summary by viewModel.portfolioSummary.collectAsStateWithLifecycle()
@@ -281,39 +284,95 @@ fun LandlordDashboardScreen(
         }
         val quickActionsSlot = animIndex++
         item(key = "landlord_quick_actions") {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .staggeredDashboardEntrance(index = quickActionsSlot, enabled = playEntrance)
             ) {
-                Button(
-                    onClick = onOpenDocumentScanner,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary
-                    ),
+                Surface(
+                    onClick = onOpenPortfolioMap,
+                    shape = MaterialTheme.shapes.medium,
+                    color = translucentCardSurfaceColor(),
+                    border = BorderStroke(1.dp, translucentCardBorder()),
+                    shadowElevation = 1.dp,
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .testTag("landlord_quick_scan_doc_button")
+                        .testTag("landlord_quick_portfolio_map_button")
                 ) {
-                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Scan Doc", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Map,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(com.example.R.string.dashboard_quick_portfolio_map),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${summary.totalProperties} properties • ${summary.vacantUnits} vacant units on map",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        StatusPill(
+                            label = if (summary.vacantUnits > 0) "${summary.vacantUnits} Vacant" else "View Map",
+                            tone = if (summary.vacantUnits > 0) PillTone.SUCCESS else PillTone.INFO
+                        )
+                    }
                 }
-                OutlinedButton(
-                    onClick = onOpenAccountVault,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("landlord_quick_vault_button")
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Account Vault", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Button(
+                        onClick = onOpenDocumentScanner,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("landlord_quick_scan_doc_button")
+                    ) {
+                        Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Scan Doc", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAccountVault,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("landlord_quick_vault_button")
+                    ) {
+                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Account Vault", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
