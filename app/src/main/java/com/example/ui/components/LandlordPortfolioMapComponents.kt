@@ -5,6 +5,11 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -37,6 +42,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.EditLocationAlt
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.QrCode2
@@ -192,6 +198,8 @@ fun LandlordPortfolioMapView(
         vacancySectors.firstOrNull { it.sectorId == selectedSectorId } ?: vacancySectors.firstOrNull()
     }
 
+    var showVacancyDensity by remember { mutableStateOf(false) }
+
     var cameraFocusTarget by remember { mutableStateOf<LatLng?>(null) }
     var cameraFocusZoom by remember { mutableStateOf(14.5f) }
     var cameraFocusTick by remember { mutableIntStateOf(0) }
@@ -315,24 +323,30 @@ fun LandlordPortfolioMapView(
             }
         }
 
-        // Always-On Vacancy Density Sector Summary Banner
-        VacancySectorSummaryBanner(
-            sectors = vacancySectors,
-            selectedSector = selectedSector,
-            onFocusSector = { sector -> focusOnSector(sector) },
-            onCycleSector = {
-                if (vacancySectors.size > 1 && selectedSector != null) {
-                    val currIdx = vacancySectors.indexOfFirst { it.sectorId == selectedSector.sectorId }
-                    val nextSector = vacancySectors[(currIdx + 1) % vacancySectors.size]
-                    focusOnSector(nextSector)
-                } else {
-                    selectedSector?.let { focusOnSector(it) }
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        )
+        // Optional Vacancy Density Sector Summary Banner (shown when overlay is toggled on)
+        AnimatedVisibility(
+            visible = showVacancyDensity,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            VacancySectorSummaryBanner(
+                sectors = vacancySectors,
+                selectedSector = selectedSector,
+                onFocusSector = { sector -> focusOnSector(sector) },
+                onCycleSector = {
+                    if (vacancySectors.size > 1 && selectedSector != null) {
+                        val currIdx = vacancySectors.indexOfFirst { it.sectorId == selectedSector.sectorId }
+                        val nextSector = vacancySectors[(currIdx + 1) % vacancySectors.size]
+                        focusOnSector(nextSector)
+                    } else {
+                        selectedSector?.let { focusOnSector(it) }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            )
+        }
 
         // Interactive Map Card (Google Maps Compose or Interactive Portfolio Grid Fallback)
         Box(
@@ -412,37 +426,39 @@ fun LandlordPortfolioMapView(
                     val glowDescriptorCache = remember {
                         mutableMapOf<Pair<Int, Boolean>, BitmapDescriptor>()
                     }
-                    // Always-on soft blue gradient Vacancy Density overlays beneath markers
-                    vacancySectors.forEach { sector ->
-                        val isSectorSelected = selectedSector?.sectorId == sector.sectorId
-                        val intensityBucket = (sector.intensity.coerceIn(0.25f, 1.0f) * 8f).roundToInt()
-                        androidx.compose.runtime.key("density_${sector.sectorId}") {
-                            val glowDescriptor = remember(intensityBucket, isSectorSelected) {
-                                glowDescriptorCache.getOrPut(intensityBucket to isSectorSelected) {
-                                    createSoftBlueGlowBitmapDescriptor(
-                                        intensity = intensityBucket / 8f,
-                                        isSelected = isSectorSelected
+                    // Optional soft blue gradient Vacancy Density overlays beneath markers
+                    if (showVacancyDensity) {
+                        vacancySectors.forEach { sector ->
+                            val isSectorSelected = selectedSector?.sectorId == sector.sectorId
+                            val intensityBucket = (sector.intensity.coerceIn(0.25f, 1.0f) * 8f).roundToInt()
+                            androidx.compose.runtime.key("density_${sector.sectorId}") {
+                                val glowDescriptor = remember(intensityBucket, isSectorSelected) {
+                                    glowDescriptorCache.getOrPut(intensityBucket to isSectorSelected) {
+                                        createSoftBlueGlowBitmapDescriptor(
+                                            intensity = intensityBucket / 8f,
+                                            isSelected = isSectorSelected
+                                        )
+                                    }
+                                }
+                                val sectorBounds = remember(
+                                    sector.minLatitude,
+                                    sector.minLongitude,
+                                    sector.maxLatitude,
+                                    sector.maxLongitude
+                                ) {
+                                    LatLngBounds(
+                                        LatLng(sector.minLatitude, sector.minLongitude),
+                                        LatLng(sector.maxLatitude, sector.maxLongitude)
                                     )
                                 }
-                            }
-                            val sectorBounds = remember(
-                                sector.minLatitude,
-                                sector.minLongitude,
-                                sector.maxLatitude,
-                                sector.maxLongitude
-                            ) {
-                                LatLngBounds(
-                                    LatLng(sector.minLatitude, sector.minLongitude),
-                                    LatLng(sector.maxLatitude, sector.maxLongitude)
+                                GroundOverlay(
+                                    position = GroundOverlayPosition.create(sectorBounds),
+                                    image = glowDescriptor,
+                                    zIndex = if (isSectorSelected) 0.4f else 0.2f,
+                                    clickable = true,
+                                    onClick = { focusOnSector(sector) }
                                 )
                             }
-                            GroundOverlay(
-                                position = GroundOverlayPosition.create(sectorBounds),
-                                image = glowDescriptor,
-                                zIndex = if (isSectorSelected) 0.4f else 0.2f,
-                                clickable = true,
-                                onClick = { focusOnSector(sector) }
-                            )
                         }
                     }
 
@@ -480,9 +496,9 @@ fun LandlordPortfolioMapView(
             } else {
                 InteractivePortfolioFallbackMapCanvas(
                     pins = filteredPins,
-                    sectors = vacancySectors,
+                    sectors = if (showVacancyDensity) vacancySectors else emptyList(),
                     selectedPropertyId = selectedPin?.propertyId,
-                    selectedSectorId = selectedSector?.sectorId,
+                    selectedSectorId = if (showVacancyDensity) selectedSector?.sectorId else null,
                     onSelectPin = { pin -> focusOnPin(pin) },
                     onSelectSector = { sector -> focusOnSector(sector) }
                 )
@@ -491,34 +507,90 @@ fun LandlordPortfolioMapView(
             // Legend Overlay (top-start)
             PortfolioMapLegendOverlay(
                 hasApproximatePins = filteredPins.any { !it.location.isExactPin },
-                hasVacancyGlow = vacancySectors.isNotEmpty(),
+                hasVacancyGlow = showVacancyDensity && vacancySectors.isNotEmpty(),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
             )
 
-            // Fit All Properties Overlay Button (top-end)
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                shadowElevation = 3.dp,
+            // Floating Map Controls (top-end): Fit All + Vacancy Density Heatmap Toggle
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
-                    .size(48.dp)
             ) {
-                IconButton(
-                    onClick = { fitAllTick++ },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("portfolio_map_fit_all_button")
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.CenterFocusStrong,
-                        contentDescription = stringResource(R.string.portfolio_map_fit_all_cd),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    IconButton(
+                        onClick = { fitAllTick++ },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("portfolio_map_fit_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CenterFocusStrong,
+                            contentDescription = stringResource(R.string.portfolio_map_fit_all_cd),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                val densityToggleCd = stringResource(
+                    if (showVacancyDensity) R.string.portfolio_map_density_toggle_hide_cd
+                    else R.string.portfolio_map_density_toggle_show_cd
+                )
+                Surface(
+                    checked = showVacancyDensity,
+                    onCheckedChange = { showVacancyDensity = it },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (showVacancyDensity) {
+                        StatusInfo
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                    },
+                    contentColor = if (showVacancyDensity) {
+                        PaperWhite
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    border = BorderStroke(
+                        width = if (showVacancyDensity) 1.5.dp else 1.dp,
+                        color = if (showVacancyDensity) {
+                            PaperWhite.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        }
+                    ),
+                    shadowElevation = if (showVacancyDensity) 5.dp else 3.dp,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = densityToggleCd }
+                        .testTag("portfolio_map_density_toggle_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Layers,
+                            contentDescription = null,
+                            tint = if (showVacancyDensity) PaperWhite else StatusInfo,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.portfolio_map_density_toggle_label),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -852,7 +924,7 @@ private fun InteractivePortfolioFallbackMapCanvas(
         val canvasHeightPx = with(density) { maxHeight.toPx() }
 
         val padH = with(density) { 44.dp.toPx() }
-        val padTop = with(density) { 64.dp.toPx() }
+        val padTop = with(density) { 88.dp.toPx() }
         val padBottom = with(density) { 52.dp.toPx() }
         val usableW = (canvasWidthPx - padH * 2f).coerceAtLeast(1f)
         val usableH = (canvasHeightPx - padTop - padBottom).coerceAtLeast(1f)

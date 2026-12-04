@@ -268,4 +268,7 @@
     <string name="portfolio_map_sector_banner_stats">%1$d vacant across %2$d building(s) • %3$d total units</string>
     <string name="portfolio_map_sector_banner_empty">No vacant sectors — portfolio fully occupied</string>
     <string name="portfolio_map_sector_cycle_cd">Inspect next vacancy sector</string>
+    <string name="portfolio_map_density_toggle_label">Vacancy Density</string>
+    <string name="portfolio_map_density_toggle_show_cd">Show Vacancy Density heatmap overlay</string>
+    <string name="portfolio_map_density_toggle_hide_cd">Hide Vacancy Density heatmap overlay</string>
 </resources>
