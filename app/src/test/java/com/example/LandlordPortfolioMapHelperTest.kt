@@ -140,4 +140,85 @@ class LandlordPortfolioMapHelperTest {
         assertEquals(-4.0273, multiBounds.minLatitude, 0.0001)
         assertEquals(39.7087, multiBounds.maxLongitude, 0.0001)
     }
+
+    @Test
+    fun `buildVacancySectors clusters nearby vacant properties scales intensity and skips zero-vacant sites`() {
+        val kilimani1 = Property(
+            id = "p_kil_1",
+            name = "Kilimani Ridge",
+            city = "Nairobi",
+            neighborhood = "Kilimani",
+            latitude = -1.2896,
+            longitude = 36.7831,
+            locationVerified = true
+        )
+        // ~1.0 km north-west of Kilimani Ridge (should merge into same cluster)
+        val kileleshwa2 = Property(
+            id = "p_kil_2",
+            name = "Kileleshwa Palms",
+            city = "Nairobi",
+            neighborhood = "Kileleshwa",
+            latitude = -1.2810,
+            longitude = 36.7798,
+            locationVerified = true
+        )
+        // ~1.2 km from Kilimani Ridge but 0 vacant units (must NOT inflate or create glow sector)
+        val kilimaniFull = Property(
+            id = "p_kil_full",
+            name = "Kilimani Full Court",
+            city = "Nairobi",
+            neighborhood = "Kilimani",
+            latitude = -1.2920,
+            longitude = 36.7860,
+            locationVerified = true
+        )
+        // Mombasa (far away, separate cluster)
+        val nyaliVacant = Property(
+            id = "p_mba_1",
+            name = "Nyali Coral Flats",
+            city = "Mombasa",
+            neighborhood = "Nyali",
+            latitude = -4.0273,
+            longitude = 39.7087,
+            locationVerified = true
+        )
+
+        val units = listOf(
+            RentalUnit(id = "u1", propertyId = "p_kil_1", status = UnitStatus.AVAILABLE.name, rentCents = 3000000L),
+            RentalUnit(id = "u2", propertyId = "p_kil_1", status = UnitStatus.AVAILABLE.name, rentCents = 3000000L),
+            RentalUnit(id = "u3", propertyId = "p_kil_1", status = UnitStatus.AVAILABLE.name, rentCents = 3000000L),
+            RentalUnit(id = "u4", propertyId = "p_kil_1", status = UnitStatus.OCCUPIED.name, rentCents = 3000000L),
+            RentalUnit(id = "u5", propertyId = "p_kil_2", status = UnitStatus.AVAILABLE.name, rentCents = 2800000L),
+            RentalUnit(id = "u6", propertyId = "p_kil_full", status = UnitStatus.OCCUPIED.name, rentCents = 2500000L),
+            RentalUnit(id = "u7", propertyId = "p_mba_1", status = UnitStatus.AVAILABLE.name, rentCents = 2200000L)
+        )
+
+        val pins = LandlordPortfolioMapHelper.buildPins(
+            properties = listOf(kilimani1, kileleshwa2, kilimaniFull, nyaliVacant),
+            units = units
+        )
+        val sectors = LandlordPortfolioMapHelper.buildVacancySectors(pins)
+
+        assertEquals(2, sectors.size)
+
+        val topSector = sectors[0]
+        assertEquals("Kilimani Sector", topSector.label)
+        assertEquals(4, topSector.vacantUnits)
+        assertEquals(2, topSector.buildingCount)
+        assertEquals(setOf("p_kil_1", "p_kil_2"), topSector.propertyIds)
+        assertEquals("p_kil_1", topSector.leadPropertyId)
+        assertFalse("p_kil_full" in topSector.propertyIds)
+        assertTrue(topSector.minLatitude < topSector.centerLatitude && topSector.centerLatitude < topSector.maxLatitude)
+        assertTrue(topSector.minLongitude < topSector.centerLongitude && topSector.centerLongitude < topSector.maxLongitude)
+
+        val secondSector = sectors[1]
+        assertEquals("Nyali Sector", secondSector.label)
+        assertEquals(1, secondSector.vacantUnits)
+        assertEquals(1, secondSector.buildingCount)
+        assertTrue(topSector.intensity > secondSector.intensity)
+
+        // All full portfolio produces zero glowing sectors
+        val fullOnlyPins = LandlordPortfolioMapHelper.filterPins(pins, com.example.domain.location.PortfolioMapFilter.FULL)
+        assertTrue(LandlordPortfolioMapHelper.buildVacancySectors(fullOnlyPins).isEmpty())
+    }
 }

@@ -263,4 +263,9 @@
     <string name="portfolio_map_empty_filter_message">No active buildings match this availability or pin filter.</string>
     <string name="portfolio_map_show_all">Show All Properties</string>
     <string name="portfolio_map_preview_badge">Interactive Portfolio Grid</string>
+    <string name="portfolio_map_legend_density">Density</string>
+    <string name="portfolio_map_sector_banner_title">Vacancy Density • %1$s</string>
+    <string name="portfolio_map_sector_banner_stats">%1$d vacant across %2$d building(s) • %3$d total units</string>
+    <string name="portfolio_map_sector_banner_empty">No vacant sectors — portfolio fully occupied</string>
+    <string name="portfolio_map_sector_cycle_cd">Inspect next vacancy sector</string>
 </resources>
